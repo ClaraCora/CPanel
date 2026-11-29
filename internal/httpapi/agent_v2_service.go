@@ -23,6 +23,8 @@ const (
 	agentV2SessionTTL    = 2 * time.Hour
 )
 
+var errIdentityStoreUnavailable = errors.New("Agent identity store unavailable")
+
 type agentV2SessionRecord struct {
 	session    *agentv2.Session
 	machine    domain.AgentMachine
@@ -138,14 +140,20 @@ func (s *agentV2Service) acceptHandshake(ctx context.Context, request agentv2.Ha
 			return agentv2.HandshakeResponse{}, errors.New("Agent identity verification failed")
 		}
 	case !errors.Is(identityErr, store.ErrNotFound):
-		return agentv2.HandshakeResponse{}, identityErr
+		return agentv2.HandshakeResponse{}, errors.Join(errIdentityStoreUnavailable, identityErr)
 	default:
 		enrollmentKey, enrollmentHash, keyErr := s.enrollmentKey(ctx, request.MachineID)
+		if keyErr != nil && !errors.Is(keyErr, store.ErrNotFound) {
+			return agentv2.HandshakeResponse{}, errors.Join(errIdentityStoreUnavailable, keyErr)
+		}
 		if keyErr != nil || !agentv2.VerifyEnrollment(request, enrollmentKey) {
 			return agentv2.HandshakeResponse{}, errors.New("Agent enrollment verification failed")
 		}
 		identity.EnrolledAt, err = s.store.EnrollAgentIdentity(ctx, request.MachineID, claimedIdentity, enrollmentHash)
 		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict) {
+				return agentv2.HandshakeResponse{}, errors.Join(errIdentityStoreUnavailable, err)
+			}
 			return agentv2.HandshakeResponse{}, err
 		}
 	}
@@ -154,14 +162,17 @@ func (s *agentV2Service) acceptHandshake(ctx context.Context, request agentv2.Ha
 	}
 	panelIdentity, err := s.panelIdentity(ctx)
 	if err != nil {
-		return agentv2.HandshakeResponse{}, err
+		return agentv2.HandshakeResponse{}, errors.Join(errIdentityStoreUnavailable, err)
 	}
 	response, session, err := agentv2.NewServerHandshake(request, panelIdentity, true, now)
 	if err != nil {
 		return agentv2.HandshakeResponse{}, err
 	}
 	if err := s.store.TouchAgentV2(ctx, request.MachineID, claimedIdentity, identity.EnrolledAt); err != nil {
-		return agentv2.HandshakeResponse{}, err
+		if errors.Is(err, store.ErrNotFound) {
+			return agentv2.HandshakeResponse{}, err
+		}
+		return agentv2.HandshakeResponse{}, errors.Join(errIdentityStoreUnavailable, err)
 	}
 	s.rememberSession(session.ID(), agentV2SessionRecord{
 		session: session, machine: domain.AgentMachine{ID: request.MachineID}, expiresAt: now.Add(agentV2SessionTTL),
@@ -226,6 +237,9 @@ func (s *agentV2Service) sessionByID(ctx context.Context, sessionID string, now 
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.deleteSession(sessionID)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return agentV2SessionRecord{}, errors.Join(errIdentityStoreUnavailable, err)
 		}
 		return agentV2SessionRecord{}, err
 	}

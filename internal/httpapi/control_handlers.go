@@ -13,6 +13,7 @@ import (
 
 	"cpanel/internal/auth"
 	"cpanel/internal/domain"
+	"cpanel/internal/store"
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 )
@@ -199,6 +200,31 @@ func (s *Server) handleAgentUpgradeResult(w http.ResponseWriter, r *http.Request
 	writeData(w, r, http.StatusOK, map[string]any{"accepted": true, "task": task})
 }
 
+// Limit expensive transactions while keeping connections available for heartbeats.
+func (s *Server) admitTelemetry(machine string) bool {
+	s.telemetryMu.Lock()
+	defer s.telemetryMu.Unlock()
+	if s.telemetryTotal >= 8 || s.telemetryActive[machine] >= 2 {
+		return false
+	}
+	if s.telemetryActive == nil {
+		s.telemetryActive = make(map[string]int)
+	}
+	s.telemetryActive[machine]++
+	s.telemetryTotal++
+	return true
+}
+
+func (s *Server) finishTelemetry(machine string) {
+	s.telemetryMu.Lock()
+	defer s.telemetryMu.Unlock()
+	s.telemetryTotal--
+	s.telemetryActive[machine]--
+	if s.telemetryActive[machine] == 0 {
+		delete(s.telemetryActive, machine)
+	}
+}
+
 func (s *Server) handleAgentTelemetry(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" || len(key) > 128 {
@@ -210,6 +236,11 @@ func (s *Server) handleAgentTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	machine := currentAgent(r)
+	if !s.admitTelemetry(machine.ID) {
+		writeStoreError(w, r, store.ErrTelemetryBusy)
+		return
+	}
+	defer s.finishTelemetry(machine.ID)
 	created, err := s.store.RecordTelemetryBatch(r.Context(), machine.ID, key, payload)
 	if err != nil {
 		writeStoreError(w, r, err)

@@ -66,9 +66,15 @@ func TestAgentCredentialsCannotCrossMachinesOrDowngradeV2Postgres(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	if _, err := s.pool.Exec(ctx, "INSERT INTO legacy_shared_agent_access(machine_id) VALUES ('mch_legacy')"); err != nil {
+		t.Fatal(err)
+	}
 	shared := auth.HashSecret("test-only-shared-key")
 	if _, err := s.pool.Exec(ctx, `INSERT INTO agent_shared_credentials(singleton,token_hash,token_prefix) VALUES(1,$1,'test')`, shared); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.AuthenticateSharedAgent(ctx, "mch_a", shared); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("new machine accepted shared credential: %v", err)
 	}
 	legacyA, err := s.CreateMachineCredential(ctx, "mch_a", nil)
 	if err != nil {
@@ -174,5 +180,43 @@ func TestAgentCredentialsCannotCrossMachinesOrDowngradeV2Postgres(t *testing.T) 
 	}
 	if s.LegacyAgentAllowed(ctx) {
 		t.Fatal("missing legacy setting failed open")
+	}
+}
+
+func TestSharedAccessMigrationAndRetirementPostgres(t *testing.T) {
+	s, ctx := agentSecurityStore(t)
+	// Recreate the immediately preceding schema with an explicitly enabled old fleet.
+	_, err := s.pool.Exec(ctx, `DROP TABLE legacy_shared_agent_access;
+        ALTER TABLE machines DROP COLUMN agent_upgrade_progress_at;
+        DELETE FROM schema_migrations WHERE version=35;
+        UPDATE settings SET value='true' WHERE section='agent' AND key='allow_legacy_protocol';
+        INSERT INTO machines(id,name) VALUES ('legacy-a','A'),('legacy-b','B');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := auth.HashSecret("existing-credential")
+	if _, err := s.pool.Exec(ctx, `INSERT INTO agent_shared_credentials(singleton,token_hash,token_prefix) VALUES(1,$1,'old')`, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, s.pool.base); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"legacy-a", "legacy-b"} {
+		if _, err := s.AuthenticateSharedAgent(ctx, id, hash); err != nil {
+			t.Fatalf("existing machine %s: %v", id, err)
+		}
+		var seen bool
+		if err := s.pool.QueryRow(ctx, "SELECT last_used_at IS NOT NULL FROM legacy_shared_agent_access WHERE machine_id=$1", id).Scan(&seen); err != nil || !seen {
+			t.Fatal("missing usage record", err)
+		}
+		if _, err := s.pool.Exec(ctx, "UPDATE machines SET agent_protocol='v2' WHERE id=$1", id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordMachineHeartbeat(ctx, domain.AgentMachine{ID: id, TokenID: "v2"}, "v2", "singbox", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if s.LegacyAgentAllowed(ctx) != (id == "legacy-a") {
+			t.Fatalf("legacy gate after %s", id)
+		}
 	}
 }

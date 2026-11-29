@@ -9,6 +9,9 @@ import (
 )
 
 var (
+	ErrTelemetryBatchTooLarge       = errors.New("telemetry event count exceeds limit")
+	ErrTelemetryOverflow            = errors.New("traffic total exceeds representable range")
+	ErrTelemetryBusy                = errors.New("telemetry admission limit reached")
 	ErrNotFound                     = errors.New("resource not found")
 	ErrConflict                     = errors.New("resource conflict")
 	ErrIncompleteNodeRevision       = errors.New("historical node revision has no complete snapshot")

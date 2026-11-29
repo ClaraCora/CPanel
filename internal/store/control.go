@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -43,7 +45,7 @@ func (s *Store) AuthenticateSharedAgent(ctx context.Context, machineID string, t
 	var machine domain.AgentMachine
 	err := s.pool.QueryRow(ctx, `
 		SELECT m.id,m.name,m.status,m.kernel_type,'shared',m.capabilities
-		FROM agent_shared_credentials c CROSS JOIN machines m
+		FROM agent_shared_credentials c CROSS JOIN machines m JOIN legacy_shared_agent_access a ON a.machine_id=m.id
 		WHERE c.token_hash=$1 AND m.id=$2 AND m.status NOT IN ('disabled','archived')
 		  AND m.agent_protocol <> 'v2'
 		  AND NOT EXISTS (SELECT 1 FROM agent_identities i WHERE i.machine_id=m.id)`,
@@ -51,6 +53,13 @@ func (s *Store) AuthenticateSharedAgent(ctx context.Context, machineID string, t
 	).Scan(&machine.ID, &machine.Name, &machine.Status, &machine.KernelType, &machine.TokenID, &machine.Capabilities)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.AgentMachine{}, ErrNotFound
+	}
+	if err == nil {
+		tag, touchErr := s.pool.Exec(ctx, `UPDATE legacy_shared_agent_access SET last_used_at=now()
+            WHERE machine_id=$1 AND (last_used_at IS NULL OR last_used_at < now()-interval '5 minutes')`, machineID)
+		if touchErr == nil && tag.RowsAffected() != 0 {
+			slog.Info("legacy Agent authentication", "machine_id", machineID, "method", "shared")
+		}
 	}
 	return machine, err
 }
@@ -461,9 +470,31 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 	if err != nil {
 		return err
 	}
+	// Retire shared access only after this machine delivers its first V2 heartbeat.
+	if machine.TokenID == "v2" {
+		tag, err := tx.Exec(ctx, "DELETE FROM legacy_shared_agent_access WHERE machine_id=$1", machine.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			if _, err := tx.Exec(ctx, "SELECT 1 FROM settings WHERE section='agent' AND key='allow_legacy_protocol' FOR UPDATE"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE settings SET value='false'::jsonb,version=version+1,updated_at=now()
+                WHERE section='agent' AND key='allow_legacy_protocol' AND value='true'::jsonb
+                AND NOT EXISTS (SELECT 1 FROM machines m WHERE status NOT IN ('disabled','archived') AND
+                    (agent_protocol <> 'v2' OR EXISTS(SELECT 1 FROM legacy_shared_agent_access a WHERE a.machine_id=m.id)))`); err != nil {
+				return err
+			}
+		}
+	}
 	// A batch waits for a reported version. Re-enrollment or a manual update
 	// can bring an offline machine to the target before its first command.
-	if taskID != "" && (status == "queued" || status == "acknowledged" || status == "dispatched" || status == "timed_out") {
+	var reported struct {
+		PendingUpgradeTask string `json:"pending_upgrade_task"`
+	}
+	_ = json.Unmarshal(capabilities, &reported)
+	if taskID != "" && taskID != reported.PendingUpgradeTask && (status == "queued" || status == "acknowledged" || status == "dispatched" || status == "timed_out") {
 		var verified, message string
 		switch {
 		case sameAgentVersion(version, target):
@@ -540,6 +571,12 @@ func (s *Store) ReportMachineAgentUpgrade(ctx context.Context, machineID, taskID
 	task.TargetVersion = targetVersion
 	task.Status = currentStatus
 	if currentStatus == status {
+		if status == "acknowledged" {
+			if _, err := tx.Exec(ctx, "UPDATE machines SET agent_upgrade_progress_at=now() WHERE id=$1 AND agent_upgrade_task_id=$2", machineID, taskID); err != nil {
+				return domain.AgentUpgradeTask{}, err
+			}
+			return task, tx.Commit(ctx)
+		}
 		// Retries are expected when an ACK/response was lost. Returning the stored
 		// state without writing keeps terminal timestamps and errors immutable.
 		return task, nil
@@ -790,7 +827,15 @@ type deviceUserReport struct {
 	Addresses []string
 }
 
+const (
+	maxTelemetryEvents       = 256
+	maxTelemetryTrafficDelta = int64(1) << 40
+)
+
 func (batch TelemetryBatch) validate() error {
+	if len(batch.Events) > maxTelemetryEvents {
+		return ErrTelemetryBatchTooLarge
+	}
 	if batch.Events == nil {
 		return fmt.Errorf("telemetry events are required")
 	}
@@ -874,6 +919,9 @@ func recordNodeTelemetry(ctx context.Context, tx pgx.Tx, machineID string, event
 		userID, err := strconv.ParseInt(userAgentID, 10, 64)
 		if err != nil || userID <= 0 || traffic[0] < 0 || traffic[1] < 0 || (traffic[0] == 0 && traffic[1] == 0) {
 			continue
+		}
+		if traffic[0] > math.MaxInt64-traffic[1] || traffic[0] > maxTelemetryTrafficDelta || traffic[1] > maxTelemetryTrafficDelta {
+			return ErrTelemetryOverflow
 		}
 		if err := recordUserTraffic(ctx, tx, nodeID, machineID, userID, sampledAt, trafficLocation, traffic); err != nil {
 			return err

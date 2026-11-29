@@ -45,7 +45,7 @@ func (s *Server) handleAgentHandshakeEntry(w http.ResponseWriter, r *http.Reques
 	}
 	response, err := s.agentV2.acceptHandshake(r.Context(), request, time.Now().UTC())
 	if err != nil {
-		writeAgentV2FixedError(w, http.StatusUnauthorized)
+		writeAgentV2AuthError(w, err, http.StatusUnauthorized)
 		return
 	}
 	encoded, err := agentv2.EncodeHandshake(response)
@@ -97,7 +97,7 @@ func (s *Server) requireAgentV2(next http.Handler) http.Handler {
 		}
 		record, err := s.agentV2.sessionForEnvelope(r.Context(), envelope, time.Now().UTC())
 		if err != nil {
-			writeAgentV2FixedError(w, http.StatusPreconditionFailed)
+			writeAgentV2AuthError(w, err, http.StatusPreconditionFailed)
 			return
 		}
 		plain, err := record.session.Open(r.Method, r.URL.Path, envelope)
@@ -121,6 +121,14 @@ func readAgentV2Body(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 		return nil, false
 	}
 	return body, true
+}
+
+func writeAgentV2AuthError(w http.ResponseWriter, err error, status int) {
+	if errors.Is(err, errIdentityStoreUnavailable) {
+		w.Header().Set("Retry-After", "2")
+		status = http.StatusServiceUnavailable
+	}
+	writeAgentV2FixedError(w, status)
 }
 
 func writeAgentV2FixedError(w http.ResponseWriter, status int) {
@@ -158,6 +166,13 @@ func writeAgentV2Error(w http.ResponseWriter, r *http.Request, status int, code 
 
 func writeAgentV2StoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrTelemetryBusy):
+		w.Header().Set("Retry-After", "2")
+		writeAgentV2Error(w, r, http.StatusTooManyRequests, "TELEMETRY_BUSY")
+	case errors.Is(err, store.ErrTelemetryBatchTooLarge):
+		writeAgentV2Error(w, r, http.StatusRequestEntityTooLarge, "TELEMETRY_BATCH_LIMIT")
+	case errors.Is(err, store.ErrTelemetryOverflow):
+		writeAgentV2Error(w, r, http.StatusUnprocessableEntity, "TELEMETRY_OVERFLOW")
 	case errors.Is(err, store.ErrNotFound):
 		writeAgentV2Error(w, r, http.StatusNotFound, "bcz")
 	case errors.Is(err, store.ErrConflict):
@@ -389,6 +404,11 @@ func (s *Server) handleAgentV2Telemetry(w http.ResponseWriter, r *http.Request) 
 	}
 	batch := agentV2TelemetryBatch(input.Events)
 	machine := currentAgent(r)
+	if !s.admitTelemetry(machine.ID) {
+		writeAgentV2StoreError(w, r, store.ErrTelemetryBusy)
+		return
+	}
+	defer s.finishTelemetry(machine.ID)
 	created, err := s.store.RecordTelemetryEvents(r.Context(), machine.ID, input.IdempotencyKey, batch)
 	if err != nil {
 		writeAgentV2StoreError(w, r, err)
@@ -490,6 +510,9 @@ func (s *Server) handleAgentV2Stream(w http.ResponseWriter, r *http.Request) {
 			}
 		case <-pollTicker.C:
 			if _, sessionErr := s.agentV2.sessionByID(streamCtx, response.SessionID, time.Now().UTC()); sessionErr != nil {
+				if errors.Is(sessionErr, errIdentityStoreUnavailable) {
+					continue
+				} // Pause delivery until revocation can be checked.
 				_ = conn.Close(websocket.StatusPolicyViolation, "")
 				return
 			}

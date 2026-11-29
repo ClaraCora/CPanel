@@ -39,6 +39,13 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, messag
 
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrTelemetryBusy):
+		w.Header().Set("Retry-After", "2")
+		writeError(w, r, http.StatusTooManyRequests, "TELEMETRY_BUSY", "遥测暂时繁忙", nil)
+	case errors.Is(err, store.ErrTelemetryBatchTooLarge):
+		writeError(w, r, http.StatusRequestEntityTooLarge, "TELEMETRY_BATCH_LIMIT", "单批遥测事件过多", nil)
+	case errors.Is(err, store.ErrTelemetryOverflow):
+		writeError(w, r, http.StatusUnprocessableEntity, "TELEMETRY_OVERFLOW", "流量数值超出范围", nil)
 	case errors.Is(err, store.ErrEditVersionConflict):
 		writeError(w, r, http.StatusConflict, "EDIT_VERSION_CONFLICT", "配置已被其他页面修改，你的输入已保留，请重新加载后比较并保存", nil)
 	case errors.Is(err, store.ErrIdempotencyConflict):

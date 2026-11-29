@@ -22,6 +22,9 @@ const (
 )
 
 type Server struct {
+	telemetryMu       sync.Mutex
+	telemetryActive   map[string]int
+	telemetryTotal    int
 	cfg               config.Config
 	store             *store.Store
 	dummyPasswordHash string

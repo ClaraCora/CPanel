@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -127,6 +129,22 @@ func TestAgentEnrollmentHandshakeLifecyclePostgres(t *testing.T) {
 	if _, err := service.acceptHandshake(ctx, connect.Request, time.Now()); err == nil {
 		t.Fatal("signed handshake replay accepted")
 	}
+	// A backend failure must preserve the authenticated session for recovery.
+	if _, err := pool.Exec(ctx, "ALTER TABLE agent_identities RENAME TO temporarily_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	_, lookupErr := service.sessionByID(ctx, beforeReset, time.Now())
+	w := httptest.NewRecorder()
+	writeAgentV2AuthError(w, lookupErr, http.StatusPreconditionFailed)
+	if !errors.Is(lookupErr, errIdentityStoreUnavailable) || w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("temporary outage: status=%d error=%v", w.Code, lookupErr)
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE temporarily_unavailable RENAME TO agent_identities"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.sessionByID(ctx, beforeReset, time.Now()); err != nil {
+		t.Fatalf("session did not recover: %v", err)
+	}
 	// Reset requires a newly issued machine-bound credential even if the Agent
 	// still has the same private identity file. A restart alone cannot re-enroll.
 	if err := s.ResetAgentIdentity(ctx, "mch_handshake_a"); err != nil {
@@ -166,5 +184,24 @@ func TestAgentSessionSweepKeepsActiveSessions(t *testing.T) {
 	service.rememberSession("new", agentV2SessionRecord{expiresAt: now.Add(2 * agentV2SessionTTL)}, now.Add(agentV2SessionTTL))
 	if _, ok := service.sessions["old"]; ok || len(service.sessions) != 2 {
 		t.Fatalf("session cache after expiry: %v", service.sessions)
+	}
+}
+
+func TestTelemetryBudgetIsolatedByMachine(t *testing.T) {
+	var s Server
+	if !s.admitTelemetry("a") || !s.admitTelemetry("a") || s.admitTelemetry("a") {
+		t.Fatal("per-machine budget")
+	}
+	for _, id := range []string{"b", "c", "d", "e", "f", "g"} {
+		if !s.admitTelemetry(id) {
+			t.Fatal("independent machine rejected", id)
+		}
+	}
+	if s.admitTelemetry("h") {
+		t.Fatal("global budget exceeded")
+	}
+	s.finishTelemetry("a")
+	if !s.admitTelemetry("h") {
+		t.Fatal("slot was not released")
 	}
 }

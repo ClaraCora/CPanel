@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 
 	"cpanel/internal/auth"
 	"cpanel/internal/domain"
+	"cpanel/internal/store"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -30,7 +32,7 @@ const (
 func (s *Server) commonMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-		if requestID == "" || len(requestID) > 100 {
+		if !validRequestID(requestID) {
 			requestID = domain.MustID("req")
 		}
 		w.Header().Set("X-Request-ID", requestID)
@@ -56,6 +58,18 @@ func (s *Server) commonMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func validRequestID(value string) bool {
+	if value == "" || len(value) > 100 {
+		return false
+	}
+	for i := range len(value) {
+		if value[i] < ' ' || value[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func sensitiveResponsePath(path string) bool {
@@ -141,8 +155,12 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 			return
 		}
 		session, err := s.store.FindAdminSession(r.Context(), auth.HashSecret(cookie.Value))
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, r, http.StatusUnauthorized, "ADMIN_SESSION_INVALID", "登录状态已失效", nil)
+			return
+		}
+		if err != nil {
+			writeStoreError(w, r, err)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
@@ -189,8 +207,12 @@ func (s *Server) requirePortal(next http.Handler) http.Handler {
 			return
 		}
 		session, err := s.store.FindPortalSession(r.Context(), auth.HashSecret(cookie.Value))
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, r, http.StatusUnauthorized, "PORTAL_SESSION_INVALID", "登录状态已失效，请重新登录", nil)
+			return
+		}
+		if err != nil {
+			writeStoreError(w, r, err)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
@@ -210,6 +232,7 @@ func (s *Server) requirePortal(next http.Handler) http.Handler {
 // must still require one of the two authenticated sessions.
 func (s *Server) requireWebSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lookupErr error
 		if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
 			session, findErr := s.store.FindAdminSession(r.Context(), auth.HashSecret(cookie.Value))
 			if findErr == nil {
@@ -217,6 +240,9 @@ func (s *Server) requireWebSession(next http.Handler) http.Handler {
 				ctx = context.WithValue(ctx, sessionKey, session)
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
+			}
+			if !errors.Is(findErr, store.ErrNotFound) {
+				lookupErr = findErr
 			}
 		}
 		if cookie, err := r.Cookie(portalSessionCookieName); err == nil && cookie.Value != "" {
@@ -226,6 +252,13 @@ func (s *Server) requireWebSession(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
+			if !errors.Is(findErr, store.ErrNotFound) {
+				lookupErr = findErr
+			}
+		}
+		if lookupErr != nil {
+			writeStoreError(w, r, lookupErr)
+			return
 		}
 		writeError(w, r, http.StatusUnauthorized, "WEB_AUTH_REQUIRED", "请先登录", nil)
 	})

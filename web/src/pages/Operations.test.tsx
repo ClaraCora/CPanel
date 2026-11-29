@@ -153,6 +153,15 @@ describe("Clear A operations safeguards", () => {
     expect(screen.queryByLabelText("当前密码")).toBeNull();
     expect(screen.getAllByRole("button", { name: /复制链接/ })).toHaveLength(demoPortalDashboard.nodes.length);
   });
+  it("keeps the portal open for retry when logout fails", async () => {
+    vi.spyOn(portalApi, "dashboard").mockResolvedValue(demoPortalDashboard);
+    vi.spyOn(portalApi, "logout").mockRejectedValue(new Error("offline"));
+    const loggedOut = vi.fn();
+    render(<PortalDashboardPage session={{ user: { id: "u", name: "user", email: null, role: "user", status: "active" }, csrf_token: "test", expires_at: "2030-01-01", read_only: false }} onLogout={loggedOut} />);
+    fireEvent.click(await screen.findByRole("button", { name: "退出登录" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("请重试");
+    expect(loggedOut).not.toHaveBeenCalled();
+  });
   it("restores focus to the reset action after closing its password dialog", async () => {
     vi.spyOn(portalApi, "dashboard").mockResolvedValue(demoPortalDashboard);
     render(<PortalDashboardPage session={{ user: { id: "u", name: "user", email: null, role: "user", status: "active" }, csrf_token: "test", expires_at: "2030-01-01", read_only: false }} onLogout={() => undefined} />);

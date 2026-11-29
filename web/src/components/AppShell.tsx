@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { Boxes, ChevronDown, CircleGauge, FileClock, Fingerprint, Group, History, LogOut, Menu, Network, Rss, Route, Server, Settings, ShieldCheck, Users, Waypoints } from "lucide-react";
+import { ApiError, authApi } from "../auth";
 import type { Admin } from "../types";
 import { AdminThemeToggle } from "./AdminTheme";
 import { useGuardedAction } from "./AdminNavigation";
-import { DetailDialog, RowMenu } from "./ui";
+import { DetailDialog, RowMenu, useToast } from "./ui";
 
 const primary = [
   { to: "/", label: "总览", icon: CircleGauge },
@@ -94,6 +95,20 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
   const menuButton = useRef<HTMLButtonElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
   const request = useGuardedAction();
+  const toast = useToast();
+
+  async function logout() {
+    try {
+      await authApi.logout();
+    } catch (reason) {
+      if (!(reason instanceof ApiError && reason.status === 401 && ["ADMIN_SESSION_INVALID", "ADMIN_AUTH_REQUIRED"].includes(reason.code))) {
+        toast("未能确认退出登录，请重试", "error");
+        return;
+      }
+    }
+    onLogout();
+  }
+
   useEffect(() => {
     setMobileOpen(false);
     if (currentGroup) setExpanded((previous) => previous.includes(currentGroup) ? previous : [...previous, currentGroup]);
@@ -140,7 +155,7 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
           <AdminThemeToggle />
           <RowMenu label="管理员菜单" triggerClassName="admin-account" trigger={<><span className="admin-avatar">{admin.name.slice(0, 1)}</span><span className="admin-account__name">{admin.name}</span><ChevronDown size={14} aria-hidden="true" /></>}>
             <Link to="/settings?section=account"><Settings size={16} />账户设置</Link>
-            <button type="button" onClick={() => request(onLogout)}><LogOut size={16} />退出登录</button>
+            <button type="button" onClick={() => request(() => void logout())}><LogOut size={16} />退出登录</button>
           </RowMenu>
         </div>
       </div>

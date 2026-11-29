@@ -43,13 +43,9 @@ export default function App() {
     setSession(value);
   }
 
-  async function logout() {
-    try {
-      await authApi.logout();
-    } finally {
-      setSession(null);
-      window.location.reload();
-    }
+  function loggedOut() {
+    setSession(null);
+    window.location.reload();
   }
 
   if (checking) return <BootScreen label="正在验证管理会话…" />;
@@ -68,7 +64,7 @@ export default function App() {
         <AuthenticatedApp
           session={session}
           onAdminChange={(admin) => setSession((current) => current ? { ...current, admin } : current)}
-          onLogout={() => void logout()}
+          onLogout={loggedOut}
         />
       </Suspense>
     </AuthenticatedLoadBoundary>

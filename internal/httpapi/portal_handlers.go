@@ -230,6 +230,10 @@ func (s *Server) handlePortalPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := s.store.FindPortalUserByID(r.Context(), session.User.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreError(w, r, err)
+		return
+	}
 	if err != nil || !auth.VerifyPassword(user.PasswordHash, input.CurrentPassword) {
 		writeError(w, r, http.StatusUnauthorized, "PASSWORD_INVALID", "当前密码错误", map[string]string{"current_password": "当前密码错误"})
 		return
@@ -260,6 +264,10 @@ func (s *Server) handlePortalSubscriptionRotation(w http.ResponseWriter, r *http
 		return
 	}
 	user, err := s.store.FindPortalUserByID(r.Context(), session.User.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreError(w, r, err)
+		return
+	}
 	if err != nil || !auth.VerifyPassword(user.PasswordHash, input.CurrentPassword) {
 		writeError(w, r, http.StatusUnauthorized, "PASSWORD_INVALID", "当前密码错误", map[string]string{"current_password": "当前密码错误"})
 		return
@@ -275,7 +283,10 @@ func (s *Server) handlePortalSubscriptionRotation(w http.ResponseWriter, r *http
 func (s *Server) handlePortalLogout(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if cookie, err := r.Cookie(portalSessionCookieName); err == nil && cookie.Value != "" {
-		_ = s.store.RevokePortalSession(r.Context(), auth.HashSecret(cookie.Value))
+		if err := s.store.RevokePortalSession(r.Context(), auth.HashSecret(cookie.Value)); err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
 	}
 	s.expirePortalSessionCookie(w, r)
 	writeData(w, r, http.StatusOK, map[string]bool{"logged_out": true})

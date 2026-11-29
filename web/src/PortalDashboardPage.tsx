@@ -21,7 +21,14 @@ export default function PortalDashboardPage({ session, onLogout }: { session: Po
   useEffect(() => { void load(); }, []);
 
   async function logout() {
-    try { await portalApi.logout(); } finally { onLogout(); window.location.reload(); }
+    try {
+      await portalApi.logout();
+    } catch {
+      setError("未能确认退出登录，请重试");
+      return;
+    }
+    onLogout();
+    window.location.reload();
   }
 
   if (loading) return <main className="edu-boot"><div className="edu-boot__mark">C</div><span>正在加载账户信息…</span></main>;
@@ -40,6 +47,7 @@ export default function PortalDashboardPage({ session, onLogout }: { session: Po
     </header>
     <div className="edu-shell">
       {session.read_only && <div className="edu-delegation"><ShieldCheck size={17} />管理员查看中{session.delegated_by_name ? `：${session.delegated_by_name}` : ""}。此页面仅允许复制订阅与节点信息。</div>}
+      {error && <div className="edu-alert" role="alert"><TriangleAlert size={16} />{error}</div>}
       {notice && <div className="edu-notice" role="status"><Check size={16} />{notice}</div>}
       <section className="edu-heading"><div><h1>账户中心</h1><p>查看订阅信息、流量与可用节点。</p></div><span className={`edu-status${dashboard.status !== "active" ? " edu-status--inactive" : ""}`}><i />{dashboard.status === "active" ? "账号正常" : dashboard.status === "expired" ? "已到期" : dashboard.status === "disabled" ? "已停用" : dashboard.status}</span></section>
       <div className="edu-grid">

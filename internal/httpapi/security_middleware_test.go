@@ -65,6 +65,24 @@ func TestCommonMiddlewareSetsBrowserSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestCommonMiddlewareReplacesUnsafeRequestIDs(t *testing.T) {
+	server := &Server{}
+	handler := server.commonMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("X-Request-ID", "client\nforged-header")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	got := response.Header().Get("X-Request-ID")
+	if got == "client\nforged-header" || got == "" {
+		t.Fatalf("unsafe request ID was accepted: %q", got)
+	}
+	if !validRequestID(got) {
+		t.Fatalf("generated request ID is invalid: %q", got)
+	}
+}
+
 func TestClientIPUsesTrustedResolutionFromContext(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/ca/ht/zl", nil)
 	request.RemoteAddr = "127.0.0.1:8256"

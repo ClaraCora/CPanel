@@ -350,6 +350,56 @@ func TestLogoutStillRevokesSessionWhenAuditFailsPostgres(t *testing.T) {
 	}
 }
 
+func TestLogoutCanRetryAfterRevocationFailurePostgres(t *testing.T) {
+	server, pool, handler := consistencyPostgres(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `INSERT INTO access_groups(id,name) VALUES('logout_group','Logout');
+		INSERT INTO plans(id,name,access_group_id) VALUES('logout_plan','Logout','logout_group');
+		CREATE FUNCTION fail_logout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'write unavailable'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	plan := "logout_plan"
+	user, err := server.store.CreateUser(ctx, domain.UserCreate{Role: "user", Name: "Logout", PlanID: &plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.store.CreatePortalSession(ctx, user.ID, auth.HashSecret("portal-session"), "consistency-csrf", "", "", "", false, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ table, cookie, token, method, path, current string }{
+		{"admin_sessions", sessionCookieName, "consistency-session", "DELETE", "/ca/ht/hh/dq", "/ca/ht/hh"},
+		{"user_sessions", portalSessionCookieName, "portal-session", "POST", "/ca/edu/tc", "/ca/edu/hh"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			call := func(method, path string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, nil)
+				r.AddCookie(&http.Cookie{Name: tc.cookie, Value: tc.token})
+				r.Header.Set("X-CSRF-Token", "consistency-csrf")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, r)
+				return response
+			}
+			if _, err := pool.Exec(ctx, "CREATE TRIGGER fail_logout BEFORE UPDATE ON "+tc.table+" FOR EACH ROW EXECUTE FUNCTION fail_logout()"); err != nil {
+				t.Fatal(err)
+			}
+			response := call(tc.method, tc.path)
+			if response.Code != http.StatusInternalServerError || len(response.Result().Cookies()) != 0 {
+				t.Fatalf("failed revoke: status=%d cookies=%v", response.Code, response.Result().Cookies())
+			}
+			if _, err := pool.Exec(ctx, "DROP TRIGGER fail_logout ON "+tc.table); err != nil {
+				t.Fatal(err)
+			}
+			response = call(tc.method, tc.path)
+			if response.Code != http.StatusOK {
+				t.Fatalf("retry status=%d body=%s", response.Code, response.Body)
+			}
+			if result := call("GET", tc.current); result.Code != http.StatusUnauthorized {
+				t.Fatalf("old session returned %d", result.Code)
+			}
+		})
+	}
+}
+
 type consistencyTelegramSender struct{ sent int }
 
 func (s *consistencyTelegramSender) SendTest(context.Context) error {

@@ -190,7 +190,10 @@ func (s *Server) handleUpdateAdminPassword(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		_ = s.store.RevokeAdminSession(r.Context(), auth.HashSecret(cookie.Value))
+		if err := s.store.RevokeAdminSession(r.Context(), auth.HashSecret(cookie.Value)); err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
 	}
 	admin := currentAdmin(r)
 	_ = s.store.WriteAudit(r.Context(), admin.ID, "admin.logout", "admin", admin.ID, map[string]any{}, clientIP(r), requestID(r))

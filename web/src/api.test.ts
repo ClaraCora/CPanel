@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { adminSessionExpiredEvent, authApi } from "./auth";
+import { adminSessionExpiredEvent, authApi, portalSessionExpiredEvent } from "./auth";
+import { portalApi } from "./portalApi";
 import { demoSession } from "./mock";
 
 describe("admin API session handling", () => {
@@ -68,4 +69,22 @@ describe("admin API session handling", () => {
     expect(new Headers(calls[3][1]?.headers).get("Idempotency-Key")).toBe("retry-machine");
   });
 
+});
+
+it("keeps the portal session on a wrong current password and expires it on a revoked session", async () => {
+  const expired = vi.fn();
+  const fetchMock = vi.spyOn(globalThis, "fetch");
+  window.addEventListener(portalSessionExpiredEvent, expired);
+  try {
+    for (const code of ["PASSWORD_INVALID", "PORTAL_SESSION_INVALID"]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code, message: code } }), {
+        status: 401, headers: { "Content-Type": "application/json" },
+      }));
+      await expect(portalApi.rotateSubscription("incorrect")).rejects.toMatchObject({ status: 401, code });
+      expect(expired).toHaveBeenCalledTimes(code === "PASSWORD_INVALID" ? 0 : 1);
+    }
+  } finally {
+    window.removeEventListener(portalSessionExpiredEvent, expired);
+    fetchMock.mockRestore();
+  }
 });

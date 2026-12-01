@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -459,11 +460,21 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 	if len(metrics) == 0 {
 		metrics = json.RawMessage(`{}`)
 	}
-	var taskID, target, status string
+	var reported struct {
+		PendingUpgradeTask string `json:"pending_upgrade_task"`
+		Redelivery         bool   `json:"upgrade_redelivery"`
+	}
+	validCapabilities := json.Unmarshal(capabilities, &reported) == nil
+	var taskID, target, status, recentFailure string
 	err = tx.QueryRow(ctx, `UPDATE machines SET status='online',agent_version=$2,kernel_type=$3,
-		capabilities=$4,last_heartbeat_at=now(),updated_at=now()
+		capabilities=$4,last_heartbeat_at=now(),updated_at=now(),
+		agent_upgrade_progress_at=CASE WHEN agent_upgrade_status IN ('acknowledged','dispatched')
+			AND agent_upgrade_task_id=$5 AND $6 THEN now() ELSE agent_upgrade_progress_at END
 		WHERE id=$1 AND status NOT IN ('disabled','archived')
-		RETURNING COALESCE(agent_upgrade_task_id,''),agent_upgrade_target_version,agent_upgrade_status`, machine.ID, version, kernel, capabilities).Scan(&taskID, &target, &status)
+		RETURNING COALESCE(agent_upgrade_task_id,''),agent_upgrade_target_version,agent_upgrade_status,
+			CASE WHEN agent_upgrade_status='failed' AND agent_upgrade_failed_at BETWEEN now()-interval '15 minutes'
+				AND now()-interval '30 seconds' THEN agent_upgrade_error ELSE '' END`,
+		machine.ID, version, kernel, capabilities, reported.PendingUpgradeTask, validCapabilities).Scan(&taskID, &target, &status, &recentFailure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -490,10 +501,12 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 	}
 	// A batch waits for a reported version. Re-enrollment or a manual update
 	// can bring an offline machine to the target before its first command.
-	var reported struct {
-		PendingUpgradeTask string `json:"pending_upgrade_task"`
+	if recentFailure != "" && validCapabilities && reported.Redelivery && reported.PendingUpgradeTask == "" &&
+		legacyDownloadRetryable(version, target, recentFailure) {
+		if err := retryLegacyBatchDownload(ctx, tx, machine.ID, taskID, target, recentFailure); err != nil {
+			return err
+		}
 	}
-	_ = json.Unmarshal(capabilities, &reported)
 	if taskID != "" && taskID != reported.PendingUpgradeTask && (status == "queued" || status == "acknowledged" || status == "dispatched" || status == "timed_out") {
 		var verified, message string
 		switch {
@@ -540,6 +553,7 @@ func (s *Store) ClaimMachineAgentUpgrade(ctx context.Context, machineID string, 
 		WHERE id=$1 AND agent_upgrade_task_id IS NOT NULL AND status NOT IN ('disabled','archived')
 		  AND ((NOT $3 AND agent_upgrade_dispatched_at IS NULL AND agent_upgrade_status IN ('queued',''))
 		    OR ($2 AND agent_upgrade_status='dispatched' AND agent_upgrade_acknowledged_at IS NULL
+		        AND agent_upgrade_progress_at IS NULL
 		        AND capabilities @> '{"upgrade_redelivery":true}'::jsonb
 		        AND COALESCE(capabilities->>'pending_upgrade_task','')=''
 		        AND agent_upgrade_deliveries BETWEEN 1 AND 2
@@ -611,6 +625,7 @@ func (s *Store) ReportMachineAgentUpgrade(ctx context.Context, machineID, taskID
 	err = tx.QueryRow(ctx, `UPDATE machines SET
 		agent_upgrade_status=$3,
 		agent_upgrade_acknowledged_at=CASE WHEN $3='acknowledged' AND agent_upgrade_acknowledged_at IS NULL THEN now() ELSE agent_upgrade_acknowledged_at END,
+		agent_upgrade_progress_at=CASE WHEN $3='acknowledged' THEN now() ELSE agent_upgrade_progress_at END,
 		agent_upgrade_completed_at=CASE WHEN $3='succeeded' THEN now() ELSE agent_upgrade_completed_at END,
 		agent_upgrade_failed_at=CASE WHEN $3 IN ('failed','timed_out') THEN now() ELSE agent_upgrade_failed_at END,
 		agent_upgrade_error=CASE WHEN $3 IN ('failed','timed_out') THEN $5 ELSE '' END,
@@ -659,7 +674,13 @@ func agentTargetVersionMatches(current, target string) bool {
 	return sameAgentVersion(current, target)
 }
 
+var fixedAgentBuild = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]{12}$`)
+
 func sameAgentVersion(left, right string) bool {
+	target := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(right)), "corade-")
+	if fixedAgentBuild.MatchString(target) {
+		return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(left)), "corade-") == target
+	}
 	left = normalizeAgentVersionForComparison(left)
 	right = normalizeAgentVersionForComparison(right)
 	return left != "" && left == right

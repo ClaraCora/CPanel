@@ -191,7 +191,8 @@ func (s *Store) reconcileMachinePresence(ctx context.Context, threshold time.Dur
 		updated_at=now()
 		WHERE agent_upgrade_task_id IS NOT NULL
 		  AND agent_upgrade_status IN ('dispatched','acknowledged')
-		  AND GREATEST(agent_upgrade_dispatched_at,agent_upgrade_progress_at) < now() - interval '15 minutes'`); err != nil {
+		  AND (GREATEST(agent_upgrade_dispatched_at,agent_upgrade_acknowledged_at,agent_upgrade_progress_at) < now()-interval '15 minutes'
+		       OR agent_upgrade_dispatched_at < now()-interval '45 minutes')`); err != nil {
 		return 0, err
 	}
 	return tag.RowsAffected(), nil

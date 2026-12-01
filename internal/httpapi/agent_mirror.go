@@ -29,7 +29,7 @@ const (
 	mirrorVersion      = "agent-version.txt"
 	mirrorBundle       = "corade-offline-linux.tar.gz"
 	mirrorWarmTimeout  = 4 * time.Minute
-	mirrorServeTimeout = 9 * time.Minute // Agent's entire mirrored download budget.
+	mirrorServeTimeout = 30 * time.Minute // Agent's entire mirrored download budget.
 )
 
 var errMirrorUpstream = errors.New("temporary CPP download failure")

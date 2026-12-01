@@ -114,6 +114,16 @@ func TestAgentMirrorPublishesOneCompleteExactRelease(t *testing.T) {
 			t.Fatalf("%s not served intact (status %d)", name, got.Code)
 		}
 	}
+	bundle := files[mirrorBundle]
+	req := httptest.NewRequest(http.MethodGet, "/ca/wj/releases/"+testMirrorVersion+"/"+mirrorBundle, nil)
+	req.Header.Set("Range", "bytes=5-")
+	partial := httptest.NewRecorder()
+	restarted.ServeHTTP(partial, req)
+	contentRange := fmt.Sprintf("bytes 5-%d/%d", len(bundle)-1, len(bundle))
+	if partial.Code != http.StatusPartialContent || partial.Header().Get("Content-Range") != contentRange ||
+		partial.Body.String() != string(bundle[5:]) {
+		t.Fatalf("invalid resumed response: status %d, headers %v, body %q", partial.Code, partial.Header(), partial.Body.String())
+	}
 	if got := testMirrorGet(restarted, "v2.0.16+abc012345679", mirrorBundle); got.Code != 404 {
 		t.Fatalf("another build ID got status %d", got.Code)
 	}

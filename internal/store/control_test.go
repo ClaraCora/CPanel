@@ -105,6 +105,9 @@ func TestAgentVersionComparison(t *testing.T) {
 		want    bool
 	}{
 		{current: "v2.0.3+abc123", target: "v2.0.3", want: true},
+		{current: "v2.0.17+aaaaaaaaaaaa", target: "v2.0.17+bbbbbbbbbbbb", want: false},
+		{current: "v2.0.17", target: "v2.0.17+bbbbbbbbbbbb", want: false},
+		{current: "corade-v2.0.17+bbbbbbbbbbbb", target: "v2.0.17+bbbbbbbbbbbb", want: true},
 		{current: "corade-v2.0.3", target: "v2.0.3", want: true},
 		{current: "v2.0.2", target: "v2.0.3", want: false},
 		{current: "v2.0.3+abc123", target: "latest", want: true},

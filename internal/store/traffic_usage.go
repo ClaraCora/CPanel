@@ -8,6 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// TrafficMonthInZone applies the same site timezone fallback and calendar
+// boundaries to import checks as to the Hub's periodic reconciliation.
+func TrafficMonthInZone(now time.Time, siteZone string) (string, string, time.Time) {
+	return trafficMonthBounds(now, loadTrafficLocation(siteZone))
+}
+
 func trafficMonthBounds(now time.Time, location *time.Location) (string, string, time.Time) {
 	if location == nil {
 		location = loadTrafficLocation("")
@@ -19,110 +25,139 @@ func trafficMonthBounds(now time.Time, location *time.Location) (string, string,
 }
 
 func (s *Store) ReconcileTrafficUsage(ctx context.Context) (int64, error) {
+	return s.reconcileTrafficBatches(ctx, nil)
+}
+
+// Each run visits the bounded key space once, including low-ID accounts that
+// the previous run skipped. The locks protect only one short batch, and the
+// aggregate gets a fresh statement snapshot after those locks are acquired.
+func (s *Store) reconcileTrafficBatches(ctx context.Context, skipped map[int64]bool) (int64, error) {
 	location := loadTrafficLocation(s.SettingString(ctx, "site", "timezone", "Asia/Shanghai"))
-	monthStart, nextMonth, nextReset := trafficMonthBounds(time.Now(), location)
+	var ceiling, cursor, changed int64
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(max(agent_id),0) FROM users`).Scan(&ceiling); err != nil {
+		return 0, err
+	}
+	for cursor < ceiling {
+		rows, err := s.pool.Query(ctx, `SELECT agent_id FROM users WHERE status <> 'archived' AND agent_id > $1 AND agent_id <= $2 ORDER BY agent_id LIMIT 128`, cursor, ceiling)
+		if err != nil {
+			return changed, err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(ids) == 0 {
+			return changed, err
+		}
+		count, err := s.reconcileTrafficBatch(ctx, ids, location, skipped)
+		if err != nil {
+			return changed, err
+		}
+		changed += count
+		cursor = ids[len(ids)-1]
+	}
+	return changed, nil
+}
+
+func (s *Store) reconcileTrafficBatch(ctx context.Context, candidates []int64, location *time.Location, skipped map[int64]bool) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	// Telemetry locks the same users in agent_id order before adding detail or
-	// counters. Lock first, then aggregate in a fresh statement snapshot so a
-	// reconciliation cannot overwrite a concurrently committed traffic report.
-	if err := lockAllTrafficUsers(ctx, tx); err != nil {
-		return 0, err
+	query := `SELECT agent_id,id FROM users WHERE agent_id=ANY($1) AND status <> 'archived' ORDER BY agent_id FOR NO KEY UPDATE`
+	if skipped != nil {
+		query += " SKIP LOCKED"
 	}
-
-	rows, err := tx.Query(ctx, `WITH combined AS (
-		SELECT user_id,upload_bytes,download_bytes FROM traffic_daily
-		WHERE day >= $1::date AND day < $2::date
-		UNION ALL
-		SELECT user_id,upload_bytes,download_bytes FROM imported_user_traffic_daily
-		WHERE day >= $1::date AND day < $2::date
-	), monthly AS (
-		SELECT user_id,sum(upload_bytes+download_bytes)::bigint AS used_bytes
-		FROM combined GROUP BY user_id
-	), expected AS (
-		SELECT u.id,COALESCE(m.used_bytes,0)::bigint AS used_bytes,
-		       COALESCE(u.traffic_limit_override_bytes,p.traffic_limit_bytes,0) AS quota,
-		       u.traffic_used_bytes AS old_used_bytes
-		FROM users u
-		JOIN plans p ON p.id=u.plan_id AND p.reset_strategy='calendar_month'
-		LEFT JOIN monthly m ON m.user_id=u.id
-		WHERE u.status <> 'archived'
-	)
-	UPDATE users u SET traffic_used_bytes=e.used_bytes,traffic_reset_at=$3
-	FROM expected e
-	WHERE u.id=e.id AND (u.traffic_used_bytes IS DISTINCT FROM e.used_bytes OR u.traffic_reset_at IS DISTINCT FROM $3)
-	RETURNING u.id,(e.quota>0 AND e.old_used_bytes>=e.quota) IS DISTINCT FROM (e.quota>0 AND e.used_bytes>=e.quota)`,
-		monthStart, nextMonth, nextReset)
+	rows, err := tx.Query(ctx, query, candidates)
 	if err != nil {
 		return 0, err
 	}
-	var count int64
-	var changedUsers []string
-	for rows.Next() {
-		var id string
-		var authorizationChanged bool
-		if err := rows.Scan(&id, &authorizationChanged); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		count++
-		if authorizationChanged {
-			changedUsers = append(changedUsers, id)
-		}
+	type account struct {
+		AgentID int64
+		ID      string
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	accounts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[account])
+	if err != nil {
 		return 0, err
 	}
-	for _, id := range changedUsers {
-		if err := notifyUserPublishedNodesTx(ctx, tx, id); err != nil {
-			return 0, err
-		}
+	ids := make([]string, 0, len(accounts))
+	for _, u := range accounts {
+		ids = append(ids, u.ID)
 	}
-
-	withoutResetTag, err := tx.Exec(ctx, `UPDATE users u SET traffic_reset_at=NULL
-		WHERE u.status <> 'archived' AND u.traffic_reset_at IS NOT NULL
-		  AND NOT EXISTS (
-			SELECT 1 FROM plans p WHERE p.id=u.plan_id AND p.reset_strategy='calendar_month'
-		  )`)
+	changed, err := reconcileLockedAccounts(ctx, tx, ids, location, true)
 	if err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	return count + withoutResetTag.RowsAffected(), nil
-}
-
-func lockAllTrafficUsers(ctx context.Context, q resourceQuerier) error {
-	rows, err := q.Query(ctx, `SELECT id FROM users WHERE status <> 'archived' ORDER BY agent_id FOR UPDATE`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
+	if skipped != nil && len(accounts) < len(candidates) {
+		for _, id := range candidates {
+			skipped[id] = true
+		}
+		for _, u := range accounts {
+			delete(skipped, u.AgentID)
 		}
 	}
-	return rows.Err()
+	return changed, nil
+}
+
+func reconcileLockedAccounts(ctx context.Context, tx pgx.Tx, ids []string, location *time.Location, notify bool) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL cpanel.quota_source='reconciliation'`); err != nil {
+		return 0, err
+	}
+	start, end, reset := trafficMonthBounds(time.Now(), location)
+	rows, err := tx.Query(ctx, `WITH monthly AS (
+		SELECT user_id,sum(up::numeric+down)::bigint AS used FROM (
+			SELECT user_id,upload_bytes AS up,download_bytes AS down FROM traffic_daily WHERE user_id=ANY($1) AND day >= $2::date AND day < $3::date
+			UNION ALL SELECT user_id,upload_bytes,download_bytes FROM imported_user_traffic_daily WHERE user_id=ANY($1) AND day >= $2::date AND day < $3::date
+		) detail GROUP BY user_id
+	), expected AS (
+		SELECT u.id,u.traffic_used_bytes AS old_used,COALESCE(u.traffic_limit_override_bytes,p.traffic_limit_bytes,0) AS quota,
+			CASE WHEN p.reset_strategy='calendar_month' THEN COALESCE(m.used,0) ELSE u.traffic_used_bytes END AS used,
+			CASE WHEN p.reset_strategy='calendar_month' THEN $4::timestamptz END AS reset_at
+		FROM users u LEFT JOIN plans p ON p.id=u.plan_id LEFT JOIN monthly m ON m.user_id=u.id WHERE u.id=ANY($1)
+	)
+	UPDATE users u SET traffic_used_bytes=e.used,traffic_reset_at=e.reset_at FROM expected e WHERE u.id=e.id
+		AND (u.traffic_used_bytes IS DISTINCT FROM e.used OR u.traffic_reset_at IS DISTINCT FROM e.reset_at)
+		RETURNING u.id,(e.quota>0 AND e.old_used>=e.quota) IS DISTINCT FROM (e.quota>0 AND e.used>=e.quota)`, ids, start, end, reset)
+	if err != nil {
+		return 0, err
+	}
+	type correction struct {
+		ID            string
+		AccessChanged bool
+	}
+	corrections, err := pgx.CollectRows(rows, pgx.RowToStructByPos[correction])
+	if err != nil {
+		return 0, err
+	}
+	if notify {
+		for _, c := range corrections {
+			if c.AccessChanged {
+				if err := notifyUserPublishedNodesTx(ctx, tx, c.ID); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+	return int64(len(corrections)), nil
 }
 
 // recordUserTraffic runs after all users in the batch have been locked. Quota
 // affects access, never acceptance of a final report from a previously allowed
 // user; traffic accounting therefore intentionally does not use the quota CTE.
-func recordUserTraffic(ctx context.Context, tx pgx.Tx, nodeID, machineID string, agentID int64, sampledAt time.Time, location *time.Location, traffic [2]int64) error {
+func recordUserTraffic(ctx context.Context, tx pgx.Tx, nodeID, machineID string, agentID int64, sampledAt, receivedAt time.Time, location *time.Location, traffic [2]int64) error {
 	var userID string
 	var before, quota int64
 	err := tx.QueryRow(ctx, trafficAccountableUsersCTE+`
 		SELECT u.id,u.traffic_used_bytes,u.traffic_limit_bytes FROM nodes n
-		JOIN access_group_nodes gn ON gn.node_id=n.id
 		JOIN traffic_accountable_users u ON u.agent_id=$3
-		WHERE n.id=$1 AND n.machine_id=$2 AND gn.access_group_id=u.access_group_id`, nodeID, machineID, agentID).
+		WHERE n.id=$1 AND (
+		 (n.status='published' AND n.machine_id=$2 AND EXISTS(SELECT 1 FROM access_group_nodes gn WHERE gn.node_id=n.id AND gn.access_group_id=u.access_group_id))
+		 OR traffic_authorized_at(u.id,n.id,$2,$4)
+		)`, nodeID, machineID, agentID, sampledAt).
 		Scan(&userID, &before, &quota)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -138,21 +173,7 @@ func recordUserTraffic(ctx context.Context, tx pgx.Tx, nodeID, machineID string,
 		telemetryDay(sampledAt, location), userID, nodeID, traffic[0], traffic[1]); err != nil {
 		return err
 	}
-	start, end, reset := trafficMonthBounds(time.Now(), location)
-	var after int64
-	err = tx.QueryRow(ctx, `WITH effective AS (
-		SELECT u.id,p.reset_strategy FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.id=$1
-	), monthly AS (
-		SELECT COALESCE(sum(upload_bytes+download_bytes),0)::bigint AS used_bytes FROM (
-			SELECT upload_bytes,download_bytes FROM traffic_daily WHERE user_id=$1 AND day >= $4::date AND day < $5::date
-			UNION ALL
-			SELECT upload_bytes,download_bytes FROM imported_user_traffic_daily WHERE user_id=$1 AND day >= $4::date AND day < $5::date
-		) combined
-	)
-	UPDATE users u SET traffic_used_bytes=CASE WHEN e.reset_strategy='calendar_month' THEN m.used_bytes ELSE u.traffic_used_bytes+$2+$3 END,
-		traffic_reset_at=CASE WHEN e.reset_strategy='calendar_month' THEN $6::timestamptz ELSE NULL END
-	FROM effective e,monthly m WHERE u.id=e.id RETURNING u.traffic_used_bytes`, userID, traffic[0], traffic[1], start, end, reset).
-		Scan(&after)
+	after, err := updateAccountUsage(ctx, tx, userID, receivedAt, location, traffic)
 	if err != nil {
 		return err
 	}
@@ -160,4 +181,25 @@ func recordUserTraffic(ctx context.Context, tx pgx.Tx, nodeID, machineID string,
 		return notifyUserPublishedNodesTx(ctx, tx, userID)
 	}
 	return nil
+}
+
+// The caller holds the account row lock. A plan change recalculates the
+// current period using the same totals as telemetry, with no additional bytes.
+func updateAccountUsage(ctx context.Context, tx pgx.Tx, userID string, now time.Time, location *time.Location, delta [2]int64) (int64, error) {
+	start, end, reset := trafficMonthBounds(now, location)
+	var after int64
+	err := tx.QueryRow(ctx, `WITH effective AS (
+		SELECT u.id,p.reset_strategy FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.id=$1
+	), monthly AS (
+		SELECT COALESCE(sum(upload_bytes::numeric+download_bytes),0)::bigint AS used_bytes FROM (
+			SELECT upload_bytes,download_bytes FROM traffic_daily WHERE user_id=$1 AND day >= $4::date AND day < $5::date
+			UNION ALL
+			SELECT upload_bytes,download_bytes FROM imported_user_traffic_daily WHERE user_id=$1 AND day >= $4::date AND day < $5::date
+		) combined
+	)
+	UPDATE users u SET traffic_used_bytes=CASE WHEN e.reset_strategy='calendar_month' THEN m.used_bytes ELSE u.traffic_used_bytes+$2+$3 END,
+		traffic_reset_at=CASE WHEN e.reset_strategy='calendar_month' THEN $6::timestamptz ELSE NULL END
+	FROM effective e,monthly m WHERE u.id=e.id RETURNING u.traffic_used_bytes`, userID, delta[0], delta[1], start, end, reset).
+		Scan(&after)
+	return after, err
 }

@@ -134,6 +134,11 @@ func (p *requestPool) QueryRow(ctx context.Context, sql string, args ...any) pgx
 }
 
 func (p *requestPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.BeginTx(ctx, pgx.TxOptions{})
+}
+
+// Nested resource operations inherit the isolation of the enclosing admin request.
+func (p *requestPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if request := p.request(ctx); request != nil {
 		tx, err := request.tx.Begin(ctx)
 		markTransientFailure(ctx, err)
@@ -142,7 +147,7 @@ func (p *requestPool) Begin(ctx context.Context) (pgx.Tx, error) {
 		}
 		return &requestTx{Tx: tx}, nil
 	}
-	return p.base.Begin(ctx)
+	return p.base.BeginTx(ctx, options)
 }
 
 func (p *requestPool) Ping(ctx context.Context) error { return p.base.Ping(ctx) }

@@ -50,6 +50,9 @@ func run(args []string) error {
 		return err
 	}
 	defer pool.Close()
+	if command == "import-xboard" {
+		return importXboardCommand(ctx, pool, args)
+	}
 	if err := database.Migrate(ctx, pool); err != nil {
 		return err
 	}
@@ -70,8 +73,6 @@ func run(args []string) error {
 		return nil
 	case "admin":
 		return adminCommand(ctx, dataStore, args)
-	case "import-xboard":
-		return importXboardCommand(ctx, pool, args)
 	case "backfill-xboard-subscriptions":
 		return backfillXboardSubscriptionsCommand(ctx, pool, args)
 	default:
@@ -122,7 +123,7 @@ func serve(cfg config.Config, dataStore *store.Store, box *securebox.Box) error 
 
 func maintainTrafficUsage(ctx context.Context, dataStore *store.Store) {
 	reconcile := func() {
-		count, err := dataStore.ReconcileTrafficUsage(ctx)
+		count, err := dataStore.ScheduledTrafficReconciliation(ctx)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				slog.Error("traffic usage reconciliation failed", "error", err)
@@ -196,6 +197,25 @@ func importXboardCommand(ctx context.Context, pool *pgxpool.Pool, args []string)
 	source := flags.String("source", "", "path to the Xboard SQLite database")
 	friendIDs := flags.String("friend-ids", "5", "comma-separated Xboard user IDs imported as friends")
 	skipNodeIDs := flags.String("skip-node-ids", "70", "comma-separated Xboard root node IDs to skip")
+	zone := flags.String("source-timezone", "", "IANA time zone of the XBoard site (uses existing history or Asia/Shanghai)")
+	dryRun := flags.Bool("dry-run", false, "preview import into an initialized database and roll back all imported rows")
+	acceptMonthlyDetails := flags.Bool("accept-monthly-details", false, "use the target month daily totals for new calendar-month accounts when source balances differ")
+	statsOnly := flags.Bool("stats-only", false, "fill missing historical days for existing resources within the specified inclusive range")
+	from := flags.String("from", "", "first source business day (YYYY-MM-DD)")
+	to := flags.String("to", "", "last source business day (YYYY-MM-DD)")
+	resets := map[int64]string{}
+	flags.Func("plan-reset", "explicit mapping ID=calendar_month|never (repeatable)", func(arg string) error {
+		sourceID, strategy, ok := strings.Cut(arg, "=")
+		id, err := strconv.ParseInt(sourceID, 10, 64)
+		if !ok || err != nil || id <= 0 || (strategy != "calendar_month" && strategy != "never") {
+			return fmt.Errorf("expected ID=calendar_month|never")
+		}
+		if _, exists := resets[id]; exists {
+			return fmt.Errorf("duplicate plan %d", id)
+		}
+		resets[id] = strategy
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -210,10 +230,25 @@ func importXboardCommand(ctx context.Context, pool *pgxpool.Pool, args []string)
 	if err != nil {
 		return fmt.Errorf("parse --skip-node-ids: %w", err)
 	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected import argument %q", flags.Arg(0))
+	}
+	if !*dryRun && !*statsOnly {
+		if err := database.Migrate(ctx, pool); err != nil {
+			return err
+		}
+	}
 	result, err := xboardimport.New(pool).Run(ctx, xboardimport.Options{
-		SourcePath: *source,
-		FriendIDs:  friends,
-		SkipNodeID: skipped,
+		DryRun:               *dryRun,
+		AcceptMonthlyDetails: *acceptMonthlyDetails,
+		StatsOnly:            *statsOnly,
+		From:                 *from,
+		To:                   *to,
+		SourceTimezone:       *zone,
+		PlanReset:            resets,
+		SourcePath:           *source,
+		FriendIDs:            friends,
+		SkipNodeID:           skipped,
 	})
 	if err != nil {
 		return err

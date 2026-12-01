@@ -19,7 +19,7 @@ export function requestErrorMessage(reason: unknown, fallback: string) {
   if (reason.status === 408 || reason.code === "REQUEST_TIMEOUT") return "请求超时，请检查网络后重试";
   return reason.message || fallback;
 }
-type AgentUpgradeState = "disconnected" | "pending" | "running" | "latest" | "available" | "unknown";
+type AgentUpgradeState = "disconnected" | "pending" | "running" | "latest" | "available" | "ahead" | "unknown";
 export const latestAgentVersion = (item: Resource) => "latest_agent_version" in item && typeof item.latest_agent_version === "string" ? item.latest_agent_version : "";
 export function sameAgentVersion(current: string, target: string) {
   const base = (value: string) => value.trim().toLowerCase().replace(/^corade-/, "").replace(/^v/, "").split("+", 1)[0];
@@ -36,18 +36,20 @@ export const agentUpgradeState = (item: Resource): AgentUpgradeState => {
   if (!status && "agent_upgrade_task_id" in item && item.agent_upgrade_task_id) return "agent_upgrade_dispatched_at" in item && item.agent_upgrade_dispatched_at ? "running" : "pending";
   const latest = latestAgentVersion(item);
   if (!latest || !("agent_version" in item) || typeof item.agent_version !== "string") return "unknown";
+  if ("agent_ahead_of_release" in item && item.agent_ahead_of_release) return "ahead";
   if (sameAgentVersion(item.agent_version, latest)) return "latest";
   return item.status === "online" ? "available" : "disconnected";
 };
 export const canRequestUpgrade = (item: Resource) => agentUpgradeState(item) === "available";
 export const upgradeStateLabel = (item: Resource) => {
+  if (agentUpgradeState(item) === "ahead") return "已安装版本高于发布版";
   if (agentUpgradeState(item) === "available") return `更新至 ${latestAgentVersion(item)}`;
   if ("agent_upgrade_status" in item && item.agent_upgrade_status) {
     const labels: Record<string, string> = { queued: "等待下发", dispatched: "已下发，等待 Agent 确认", acknowledged: "Agent 已确认，正在升级", succeeded: "升级成功", failed: "升级失败", timed_out: "升级超时" };
     const label = labels[String(item.agent_upgrade_status)] || "升级状态未知";
     return label + (item.agent_upgrade_status === "failed" && "agent_upgrade_error" in item && item.agent_upgrade_error ? `：${item.agent_upgrade_error}` : "");
   }
-  return ({ disconnected: item.status === "offline" ? "离线，等待重新连接" : "Agent 尚未连接", pending: "等待下发", running: "已下发，等待 Agent 确认", latest: "Agent 已是最新版本", available: `更新至 ${latestAgentVersion(item)}`, unknown: "暂时无法检查最新版本" })[agentUpgradeState(item)];
+  return ({ disconnected: item.status === "offline" ? "离线，等待重新连接" : "Agent 尚未连接", pending: "等待下发", running: "已下发，等待 Agent 确认", latest: "Agent 已是最新版本", available: `更新至 ${latestAgentVersion(item)}`, ahead: "已安装版本高于发布版", unknown: "暂时无法检查最新版本" })[agentUpgradeState(item)];
 };
 export async function writeClipboard(value: string) {
   if (navigator.clipboard?.writeText) {
@@ -68,6 +70,7 @@ export const localDateTime = (value: string | null) => value ? new Date(new Date
 
 export function agentUpgradeLabel(machine: Machine) {
   const state = agentUpgradeState(machine);
+  if (state === "ahead") return "已安装版本高于发布版";
   if (state === "available") return `可更新至 ${machine.latest_agent_version}${machine.agent_upgrade_status === "failed" ? " · 上次升级失败" : machine.agent_upgrade_status === "timed_out" ? " · 上次升级超时" : ""}`;
   if (machine.agent_upgrade_status === "failed") return `上次升级失败${machine.agent_upgrade_error ? `：${machine.agent_upgrade_error}` : ""}`;
   if (machine.agent_upgrade_status === "timed_out") return "上次升级超时，可重新下发";

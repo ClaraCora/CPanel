@@ -46,7 +46,7 @@ func consistencyRoute(r *http.Request) adminConsistencyRoute {
 	if resource == "users" && len(parts) == 3 && parts[1] == "ks" {
 		return adminConsistencyRoute{resource: resource, response: true, intent: r.Method == http.MethodPost}
 	}
-	if resource == "nodes" && len(parts) == 3 && (parts[2] == "fb" || parts[2] == "hf") {
+	if resource == "nodes" && len(parts) == 3 && (parts[2] == "fb" || parts[2] == "hf" || parts[2] == "cs") {
 		return adminConsistencyRoute{resource: resource, id: parts[1], response: true, intent: r.Method == http.MethodPost}
 	}
 	return adminConsistencyRoute{}
@@ -134,10 +134,11 @@ func standaloneAdminOperation(r *http.Request) bool {
 func (s *Server) runConsistentAdminRequest(r *http.Request, next http.Handler, route adminConsistencyRoute, body []byte, read bool) (*bufferedAdminResponse, error) {
 	options := pgx.TxOptions{}
 	if read {
-		// Resource reads retain existing presence/admin/monthly maintenance. A
-		// repeatable-read read/write transaction gives the record and its edit
-		// version one coherent snapshot without prohibiting that maintenance.
+		// Return records and their edit versions from the same snapshot.
 		options.IsoLevel = pgx.RepeatableRead
+		if route.resource == "users" {
+			options.AccessMode = pgx.ReadOnly
+		}
 	}
 	ctx, transaction, err := s.store.BeginRequest(r.Context(), options)
 	if err != nil {
@@ -186,7 +187,7 @@ func (s *Server) runConsistentAdminRequest(r *http.Request, next http.Handler, r
 			return response, nil
 		}
 	}
-	if !read || route.resource == "users" && route.id == "" {
+	if !read {
 		if err := s.store.AcquireAdminConsistencyLocks(ctx, route.resource); err != nil {
 			return nil, err
 		}

@@ -1,9 +1,10 @@
 import { ApiError } from "./auth";
 import { sameAgentVersion } from "./resourceModel";
-import type { FleetBatch, FleetItem, Machine } from "./types";
+import type { FleetBatch, FleetItem, Machine, MachineUpgradeRecord } from "./types";
 
 const batches = new Map<string, FleetBatch>();
 const retriedTasks = new Set<string>();
+const previousAttempts = new Map<string, MachineUpgradeRecord[]>();
 let latest: FleetBatch | null = null;
 
 function snapshot(batch: FleetBatch, machines: Machine[]) {
@@ -28,6 +29,18 @@ function snapshot(batch: FleetBatch, machines: Machine[]) {
   return structuredClone(batch);
 }
 
+function upgradeRecord(batch: FleetBatch, item: FleetItem): MachineUpgradeRecord {
+  return { target: batch.target_version, status: item.status, updated: item.updated_at, error: item.error || "", agent_version: item.agent_version };
+}
+
+export function demoMachineUpgradeHistory(id: string) {
+  const current = Array.from(batches.values()).flatMap(batch => batch.items
+    .filter(item => item.machine_id === id)
+    .map(item => upgradeRecord(batch, item)));
+  return current.concat(previousAttempts.get(id) || [])
+    .sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 10);
+}
+
 export function demoFleet(path: string, init: RequestInit, machines: Machine[]) {
   const [, , id, , machineID] = path.split("/");
   if (id === "latest") return latest ? snapshot(latest, machines) : null;
@@ -39,7 +52,8 @@ export function demoFleet(path: string, init: RequestInit, machines: Machine[]) 
     const created_at = new Date().toISOString();
     const items = machines.filter(m => ["pending","online","offline"].includes(m.status)).map((m): FleetItem => ({
       machine_id: m.id, machine_name: m.name, agent_version: m.agent_version, updated_at: created_at,
-      status: sameAgentVersion(m.agent_version, target_version) ? "already_current" : m.status === "online" ? "queued" : "waiting_online",
+      status: m.agent_ahead_of_release ? "failed" : sameAgentVersion(m.agent_version, target_version) ? "already_current" : m.status === "online" ? "queued" : "waiting_online",
+      error: m.agent_ahead_of_release ? "已安装版本高于批次目标，已停止升级" : "",
     }));
     latest = { id: key, target_version, created_at, items };
     batches.set(key, latest);
@@ -50,7 +64,11 @@ export function demoFleet(path: string, init: RequestInit, machines: Machine[]) 
   if (machineID && init.method === "POST") {
     const item = batch.items.find(i => i.machine_id === machineID);
     if (item && (item.status === "failed" || item.status === "timed_out")) {
-      item.status = machines.find(m => m.id === machineID)?.status === "online" ? "queued" : "waiting_online";
+      const machine = machines.find(m => m.id === machineID);
+      if (machine?.agent_ahead_of_release) throw new ApiError(409, { code: "RESOURCE_CONFLICT", message: "当前 Agent 版本高于发布版" });
+      const previous = { ...upgradeRecord(batch, item), previous: true };
+      previousAttempts.set(machineID, [previous, ...(previousAttempts.get(machineID) || [])].slice(0, 10));
+      item.status = machine?.status === "online" ? "queued" : "waiting_online";
       item.updated_at = new Date().toISOString();
       item.error = "";
       retriedTasks.add(batch.id + machineID);

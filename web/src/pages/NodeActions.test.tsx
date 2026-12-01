@@ -53,7 +53,7 @@ describe("node list mutation safeguards", () => {
     const post = vi.spyOn(api, "post").mockRejectedValueOnce(new TypeError("Lost response")).mockResolvedValueOnce({} as never);
     open(); await screen.findByRole("table");
     fireEvent.click(screen.getByRole("button", { name: `发布 ${current.name}` }));
-    await screen.findByText("上次发布未完成，可重试确认");
+    await screen.findByText("上次请求的结果待确认");
     current = { ...current, status: "published", config_version: 5, current_revision: current.current_revision + 1, has_draft: false };
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     await screen.findByRole("table");
@@ -62,7 +62,25 @@ describe("node list mutation safeguards", () => {
     expect(post.mock.calls[0][2]?.idempotencyKey).toBeTruthy();
     expect(post.mock.calls[1][2]).toEqual(post.mock.calls[0][2]);
     expect(post.mock.calls[1][2]?.configVersion).toBe(4);
-    await waitFor(() => expect(screen.queryByText("上次发布未完成，可重试确认")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("上次请求的结果待确认")).toBeNull());
+  });
+
+  it("replays only the published revision retry when a separate draft is available", async () => {
+    current = { ...current, status: "published", has_draft: true, current_revision: 9, attempted_revision: 9, applied_revision: 8, apply_status: "failed" };
+    const post = vi.spyOn(api, "post").mockRejectedValueOnce(new TypeError("Lost response")).mockResolvedValueOnce({} as never);
+    open(); await screen.findByRole("table");
+    expect(screen.getByRole("button", { name: `发布 ${current.name}` })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: `重试应用 ${current.name}` }));
+    await screen.findByText("上次请求的结果待确认");
+    current = { ...current, current_revision: 10, apply_status: "", config_version: 5 };
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: `发布 ${current.name}` })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: `确认重试应用 ${current.name}` }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[0]).toEqual([`/nodes/${current.id}/retry-apply`, { revision: 9 }, { configVersion: 4, idempotencyKey: expect.any(String) }]);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    await screen.findByRole("button", { name: `发布 ${current.name}` });
   });
 
   it("requires explicit refresh after an edit conflict before starting another publication intent", async () => {

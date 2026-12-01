@@ -8,6 +8,7 @@ import { creationIntent } from "../mutations";
 import { EditorSectionNav, revealEditorField } from "../components/EditorSectionNav";
 import { ConfigSummary, resourceSummary } from "../components/ConfigSummary";
 import "../editor-layout.css";
+import { AccountOperations, MachineOperations } from "../components/ResourceOperations";
 import { ResourceFields } from "../components/ResourceFields";
 import { useUnsavedChanges } from "../components/AdminNavigation";
 import { safeReturnTo } from "../navigation";
@@ -53,16 +54,21 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
     if (!id) return;
     const controller = new AbortController();
     setLoadState("loading");
-    api.get<T[]>(endpoint, controller.signal).then((records) => {
+    const lookup = endpoint === "/users"
+      ? api.get<T>(`${endpoint}/${encodeURIComponent(id)}`, controller.signal)
+      : api.get<T[]>(endpoint, controller.signal).then((records) => {
+        if (!Array.isArray(records)) throw new Error("服务返回了无法识别的资源列表，请重试。");
+        return records.find((item) => item.id === id);
+      });
+    lookup.then((target) => {
       if (controller.signal.aborted) return;
-      if (!Array.isArray(records)) throw new Error("服务返回了无法识别的资源列表，请重试。");
-      const target = records.find((item) => item.id === id);
       if (!target) { setLoadState("missing"); return; }
       const next = latest.current.toValues(target);
       setRecord(target); setValues(next); setInitial(next);
       setLoadState("ready");
     }).catch((reason) => {
       if (controller.signal.aborted) return;
+      if (reason instanceof ApiError && reason.status === 404) { setLoadState("missing"); return; }
       setLoadError(requestErrorMessage(reason, `${title}加载失败`));
       setLoadState("error");
     });
@@ -137,5 +143,7 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
       </form>
       {summary.length > 0 && <ConfigSummary groups={summary} />}
     </div>}
+    {loadState === "ready" && id && record?.id === id && endpoint === "/users" && <AccountOperations key={id} id={id} />}
+    {loadState === "ready" && id && record?.id === id && endpoint === "/machines" && <MachineOperations key={id} machine={record as unknown as import("../types").Machine} />}
   </div>;
 }

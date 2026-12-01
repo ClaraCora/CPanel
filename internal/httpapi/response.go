@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"cpanel/internal/store"
 )
@@ -38,6 +39,11 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, messag
 }
 
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
+	var binding *store.PolicyBindingError
+	var related string
+	if errors.As(err, &binding) {
+		related = "。关联节点：" + strings.Join(binding.Nodes, "、")
+	}
 	switch {
 	case errors.Is(err, store.ErrTelemetryBusy):
 		w.Header().Set("Retry-After", "2")
@@ -65,17 +71,17 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrUserExpiryInvalid):
 		writeError(w, r, http.StatusUnprocessableEntity, "USER_EXPIRY_INVALID", "请选择有效的到期方式和日期", map[string]string{"expires_at": "自定义到期时间不能为空，且必须是有效日期"})
 	case errors.Is(err, store.ErrRoutePolicyInUse):
-		writeError(w, r, http.StatusConflict, "ROUTE_POLICY_IN_USE", "该路由策略仍被节点使用，请先解除节点绑定", nil)
+		writeError(w, r, http.StatusConflict, "ROUTE_POLICY_IN_USE", "该路由策略仍被节点使用，请先解除节点绑定"+related, nil)
 	case errors.Is(err, store.ErrRoutePolicyUnavailable):
 		writeError(w, r, http.StatusConflict, "ROUTE_POLICY_UNAVAILABLE", "路由策略必须是已发布状态才能绑定节点", nil)
 	case errors.Is(err, store.ErrRoutePolicyScopeMismatch):
-		writeError(w, r, http.StatusConflict, "ROUTE_POLICY_SCOPE_MISMATCH", "路由策略适用范围与节点策略槽位不匹配", nil)
+		writeError(w, r, http.StatusConflict, "ROUTE_POLICY_SCOPE_MISMATCH", "路由策略适用范围与节点策略槽位不匹配"+related, nil)
 	case errors.Is(err, store.ErrRouteOutboundUnavailable):
-		writeError(w, r, http.StatusUnprocessableEntity, "ROUTE_OUTBOUND_UNAVAILABLE", "规则引用的出站不存在、已停用或不支持当前节点内核，请重新选择", map[string]string{"rules": "请选择可用的出站"})
+		writeError(w, r, http.StatusUnprocessableEntity, "ROUTE_OUTBOUND_UNAVAILABLE", "规则引用的出站不存在、已停用或不支持当前节点内核，请重新选择"+related, map[string]string{"rules": "请选择可用的出站"})
 	case errors.Is(err, store.ErrOutboundInUse):
 		writeError(w, r, http.StatusConflict, "OUTBOUND_IN_USE", "该出站仍被路由策略或链式出站引用，请先解除引用", nil)
 	case errors.Is(err, store.ErrOutboundKernelUnsupported):
-		writeError(w, r, http.StatusConflict, "OUTBOUND_KERNEL_UNSUPPORTED", "出站不支持当前节点内核", map[string]string{"kernel_support": "请保留节点使用的内核"})
+		writeError(w, r, http.StatusConflict, "OUTBOUND_KERNEL_UNSUPPORTED", "出站不支持当前节点内核"+related, map[string]string{"kernel_support": "请保留节点使用的内核"})
 	case errors.Is(err, store.ErrOutboundKernelInvalid):
 		writeError(w, r, http.StatusUnprocessableEntity, "OUTBOUND_KERNEL_INVALID", "出站内核支持只能是 singbox 或 xray", map[string]string{"kernel_support": "至少选择一个有效内核"})
 	case errors.Is(err, store.ErrMachineUnavailable):

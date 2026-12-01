@@ -26,6 +26,7 @@ const emptyOverview: Overview = {
   machines_offline: 0,
   nodes_total: 0,
   nodes_published: 0,
+  nodes_draft: 0, nodes_pending: 0, nodes_failed: 0, nodes_disabled: 0,
   admins_active: 0,
   users_active: 0,
   friends_active: 0,
@@ -142,12 +143,16 @@ export function OverviewPage() {
 }
 
 function OverviewAttention({ data }: { data: Overview }) {
-  const unpublished = data.nodes_total - data.nodes_published;
-  if (!data.machines_offline && !unpublished) {
+  const attention = [
+    { count: data.nodes_failed, status: "error", text: "个节点异常", hint: "查看节点及当前配置应用错误" },
+    { count: data.nodes_pending, status: "pending", text: "个节点等待应用", hint: "查看 Agent 回执和已应用版本" },
+    { count: data.nodes_draft, status: "draft", text: "个节点待发布", hint: "查看待发布的草稿" },
+  ].filter((item) => item.count > 0);
+  if (!data.machines_offline && attention.length === 0) {
     const hasResources = data.machines_total > 0 || data.nodes_total > 0;
     return <p className="overview-health">
       {hasResources && <CheckCircle2 size={16} aria-hidden="true" />}
-      {hasResources ? "当前没有离线服务器或未发布节点" : "尚未接入服务器或节点"}
+      {hasResources ? "当前没有需要处理的服务器或节点" : "尚未接入服务器或节点"}
     </p>;
   }
   return <section className="overview-attention" aria-labelledby="overview-attention-title">
@@ -158,11 +163,11 @@ function OverviewAttention({ data }: { data: Overview }) {
         <div><strong>{data.machines_offline} 台服务器离线</strong><span>查看离线服务器和最后心跳</span></div>
         <ArrowRight size={16} aria-hidden="true" />
       </Link>}
-      {unpublished > 0 && <Link to="/nodes" className="attention-row">
-        <Boxes size={18} className="text-warning" aria-hidden="true" />
-        <div><strong>{unpublished} 个节点未发布</strong><span>查看节点状态与配置</span></div>
+      {attention.map((item) => <Link key={item.status} to={`/nodes?status=${item.status}`} className="attention-row">
+        <Boxes size={18} className={item.status === "error" ? "text-danger" : "text-warning"} aria-hidden="true" />
+        <div><strong>{item.count} {item.text}</strong><span>{item.hint}</span></div>
         <ArrowRight size={16} aria-hidden="true" />
-      </Link>}
+      </Link>)}
     </div>
   </section>;
 }

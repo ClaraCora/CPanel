@@ -1,4 +1,4 @@
-import { demoFleet } from "./demoFleet";
+import { demoFleet, demoMachineUpgradeHistory } from "./demoFleet";
 import { ApiError } from "./auth";
 import { demoNodeRevisions, recordDemoNodeRevision, restoreDemoNodeRevision } from "./demoNodeHistory";
 import type {
@@ -64,7 +64,7 @@ export const demoOutbounds: Outbound[] = [
 ];
 
 const demoTrafficDay = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-export const demoOverview: Overview = { traffic_day: demoTrafficDay, traffic_week: [{ day: demoTrafficDay, upload_bytes: 1546188226560, download_bytes: 5690821996544 }], machines_total: 3, machines_online: 2, machines_offline: 1, nodes_total: 4, nodes_published: 2, admins_active: 1, users_active: 1284, friends_active: 28, traffic_today_bytes: 7237010223104, traffic_today_upload_bytes: 1546188226560, traffic_today_download_bytes: 5690821996544, node_traffic_ranking: [{ id: "nod_1042", name: "香港 VLESS 主入口", upload_bytes: 824633720832, download_bytes: 2748779069440, total_bytes: 3573412790272 }], user_traffic_ranking: [{ id: "usr_1001", name: "li.ming", upload_bytes: 5368709120, download_bytes: 7516192768, total_bytes: 12884901888 }] };
+export const demoOverview: Overview = { traffic_day: demoTrafficDay, traffic_week: [{ day: demoTrafficDay, upload_bytes: 1546188226560, download_bytes: 5690821996544 }], machines_total: 3, machines_online: 2, machines_offline: 1, nodes_total: 4, nodes_published: 2, nodes_draft: 1, nodes_pending: 0, nodes_failed: 1, nodes_disabled: 0, admins_active: 1, users_active: 1284, friends_active: 28, traffic_today_bytes: 7237010223104, traffic_today_upload_bytes: 1546188226560, traffic_today_download_bytes: 5690821996544, node_traffic_ranking: [{ id: "nod_1042", name: "香港 VLESS 主入口", upload_bytes: 824633720832, download_bytes: 2748779069440, total_bytes: 3573412790272 }], user_traffic_ranking: [{ id: "usr_1001", name: "li.ming", upload_bytes: 5368709120, download_bytes: 7516192768, total_bytes: 12884901888 }] };
 
 export const demoHistory: HistoricalData = {
   retention: { devices_days: 30, traffic_days: 90 },
@@ -127,17 +127,73 @@ export const demoAuditEvents = [
   { id: "aud_03", admin_id: "adm_demo", admin_name: "管理员", action: "admin.login", resource_type: "admin", resource_id: "adm_demo", changes: {}, ip_address: "127.0.0.1", request_id: "req_demo_03", created_at: "2026-07-29T06:31:00Z" },
 ];
 
+function demoImpact(kind: string, id: string) {
+  const groups = demoGroups.filter(g => g.id === id);
+  const plan = demoPlans.find(p => p.id === id);
+  const inheritedGroup = (u: User) => u.access_group_override_id ?? demoPlans.find(p => p.id === u.plan_id)?.access_group_id;
+  const linked = (type: string, records: { id: string; name: string }[]) =>
+    records.slice(0, 10).map(({id, name}) => ({kind: type, id, name, total: records.length}));
+  if (kind === "plans") return [
+    ...linked("users", demoUsers.filter(u => u.plan_id === id && u.status !== "archived")),
+    ...linked("access-groups", demoGroups.filter(g => g.id === plan?.access_group_id)),
+  ];
+  return [
+    ...linked("users", demoUsers.filter(u => u.status !== "archived" && inheritedGroup(u) === id)),
+    ...linked("plans", demoPlans.filter(p => p.status !== "archived" && p.access_group_id === id)),
+    ...linked("nodes", demoNodes.filter(n => n.status === "published" && groups.some(g => g.node_ids?.includes(n.id)))),
+  ];
+}
+
+function demoAccountStatement(id: string) {
+  const user = demoUsers.find(item => item.id === id);
+  if (!user) throw new ApiError(404, {code: "NOT_FOUND", message: "账号不存在"});
+  const pull = demoSubscriptionAccess.find(event => event.user_id === id);
+  const connection = demoUserAccessIPs.find(record => record.user_id === id)?.addresses[0];
+  const used = user.traffic_used_bytes;
+  const upload = Math.floor(used / 4);
+  const monthStart = demoTrafficDay.slice(0, 8) + "01";
+  return {
+    timezone: "Asia/Shanghai", strategy: demoPlans.find(p => p.id === user.plan_id)?.reset_strategy || "never",
+    from: monthStart, until: demoTrafficDay, period_start: monthStart, used, month_total: used,
+    local_upload: upload, local_download: used - upload, imported_upload: 0, imported_download: 0,
+    last_pull: pull?.created_at ?? null, last_http: pull?.status_code ?? null,
+    last_connection: connection?.last_seen_at ?? null, last_node: connection?.last_node_name || "",
+    days: used ? [{day: demoTrafficDay, upload, download: used-upload, imported_upload: 0, imported_download: 0}] : [],
+    has_more: false, cycles: [],
+  };
+}
+
 export function demoResource(path: string): unknown {
 	path = path.split("?", 1)[0];
+  const [, kind, id, operation] = path.split("/");
+  if (kind === "users" && operation === "statement") return demoAccountStatement(id);
+  if ((kind === "access-groups" || kind === "plans") && operation === "impact") return demoImpact(kind, id);
+  if (kind === "machines" && operation === "upgrade-history") return demoMachineUpgradeHistory(id);
+  if (path === "/history/reconciliation") return {last_success: now, last_failure: null, changed: 0, skipped: 0, oldest_pending: null, last_error: ""};
   if (path === "/session") return demoSession;
-  if (path === "/overview") return demoOverview;
+  if (path === "/overview") {
+    const nodes = demoNodes.filter(n => n.status !== "archived");
+    const failed = (n: Node) => n.apply_status === "failed" && n.attempted_revision === n.current_revision;
+    return { ...demoOverview, nodes_total: nodes.length,
+      nodes_published: nodes.filter(n => n.status === "published").length,
+      nodes_disabled: nodes.filter(n => n.status === "disabled").length,
+      nodes_draft: nodes.filter(n => n.status === "draft" || (n.status === "published" && n.has_draft)).length,
+      nodes_pending: nodes.filter(n => n.status === "published" && n.current_revision !== n.applied_revision && !failed(n)).length,
+      nodes_failed: nodes.filter(n => n.status === "error" || (n.status === "published" && failed(n))).length,
+    };
+  }
   if (path === "/history") return demoHistory;
   if (path === "/machines") return demoMachines;
-  if (path === "/nodes") return demoNodes;
+  if (path === "/nodes") return [...demoNodes];
   if (path.startsWith("/nodes/")) return demoNodes.find((item) => item.id === path.split("/")[2]);
   if (path === "/access-groups") return demoGroups;
   if (path === "/plans") return demoPlans;
   if (path === "/users") return demoUsers;
+  if (kind === "users" && id && !operation) {
+    const user = demoUsers.find(item => item.id === id && item.status !== "archived");
+    if (!user) throw new ApiError(404, { code: "NOT_FOUND", message: "账号不存在" });
+    return user;
+  }
   if (path === "/route-policies") return demoRoutes;
   if (path === "/outbounds") return demoOutbounds;
   if (path === "/settings/subscription/access-log") return demoSubscriptionAccess;
@@ -169,6 +225,29 @@ export const demoPortalDashboard: PortalDashboard = {
     { name: "BAGE-SG", entry_name: "新加坡入口", protocol: "shadowsocks", status: "online", uri: "ss://demo@sg.example.com:443#BAGE-SG" },
   ],
 };
+
+export function demoUserPage(users: User[], path: string) {
+  const params = new URL(path, "https://example.invalid").searchParams;
+  const page = Math.max(1, Number(params.get("page")) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(params.get("page_size")) || 50));
+  const search = (params.get("q") || "").toLowerCase();
+  const roleCounts: Record<string, number> = { all: users.length, user: 0, friend: 0, admin: 0 };
+  const now = Date.now();
+  const matches = users.filter((user) => {
+    roleCounts[user.role]++;
+    if (params.get("role") && params.get("role") !== user.role) return false;
+    if (params.get("status") && params.get("status") !== user.status) return false;
+    if (params.get("plan") && params.get("plan") !== (user.plan_name || "未分配")) return false;
+    if (params.get("condition") === "expiring") {
+      const expiry = Date.parse(user.expires_at || "");
+      if (!(expiry > now && expiry <= now + 7 * 86400000)) return false;
+    }
+    if (params.get("condition") === "exhausted" && !(user.traffic_limit_bytes > 0 && user.traffic_used_bytes >= user.traffic_limit_bytes)) return false;
+    return Object.values(user).join("\n").toLowerCase().includes(search);
+  });
+  const offset = (page - 1) * pageSize;
+  return { items: matches.slice(offset, offset + pageSize), total: matches.length, page, page_size: pageSize, has_more: offset + pageSize < matches.length, role_counts: roleCounts };
+}
 
 export async function demoRequest<T>(path: string, init: RequestInit): Promise<T> {
   await new Promise((resolve) => window.setTimeout(resolve, 120));
@@ -209,6 +288,7 @@ corade-install --machine-id ${machineID} --control-url https://panel.example.inv
     }
   }
 	if (method === "GET") {
+		if (cleanPath === "/users" && path.includes("?")) return demoUserPage(demoUsers,path) as T;
 		const viewMatch = path.match(/^\/history\?view=(traffic|machines|nodes|devices)/);
 		if (viewMatch) {
 			const history = demoResource("/history") as { traffic?: unknown[]; machine_metrics?: unknown[]; node_metrics?: unknown[]; devices?: unknown[] };
@@ -233,17 +313,24 @@ corade-install --machine-id ${machineID} --control-url https://panel.example.inv
     demoNodes[index] = { ...demoNodes[index], ...input, status: input.status ?? (demoNodes[index].status === "published" ? "published" : "draft"), has_draft: !input.status, config_version: (demoNodes[index].config_version ?? 1) + 1, updated_at: new Date().toISOString() };
     return demoNodes[index] as T;
   }
-  if (cleanPath.endsWith("/publish") && method === "POST") {
+  if ((cleanPath.endsWith("/publish") || cleanPath.endsWith("/retry-apply")) && method === "POST") {
     const id = cleanPath.split("/")[2];
-    const item = demoNodes.find((node) => node.id === id)!;
+    const item = demoNodes.find((node) => node.id === id);
     if (!item) throw new ApiError(404, { code: "NOT_FOUND", message: "节点不存在" });
+    const retry = cleanPath.endsWith("/retry-apply");
+    const revision = item.current_revision;
+    if (retry && (item.status !== "published" || item.apply_status !== "failed" || item.attempted_revision !== revision || JSON.parse(String(init.body)).revision !== revision)) {
+      throw new ApiError(409, { code: "EDIT_VERSION_CONFLICT", message: "请刷新并检查最新应用状态" });
+    }
+    if (!retry && item.status === "published" && !item.has_draft) return item as T;
     demoNodeRevisions(item);
     item.status = "published";
     item.current_revision += 1;
     item.config_version = (item.config_version ?? 1) + 1;
-    item.has_draft = false;
+    if (!retry) item.has_draft = false;
     item.apply_status = ""; item.apply_stage = ""; item.last_error = "";
-    recordDemoNodeRevision(item);
+    item.updated_at = new Date().toISOString();
+    recordDemoNodeRevision(item, retry ? revision : undefined);
     return item as T;
   }
   const resource = cleanPath.split("/")[1];

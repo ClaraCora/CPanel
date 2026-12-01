@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
+	"cpanel/internal/domain"
 	"fmt"
 	"strings"
 	"time"
@@ -65,4 +68,46 @@ func recordNodeApplication(ctx context.Context, tx pgx.Tx, machineID string, eve
 		WHERE machine_id=$1 AND agent_id=$2 AND status='published' AND $3<=current_revision`,
 		machineID, event.NodeID, data.Revision, data.Status, data.Stage, message, sampledAt)
 	return err
+}
+
+// RetryNodeApplication assigns a new revision to the live configuration. Agent
+// acknowledgments identify revisions, so a late result cannot resolve this attempt.
+func (s *Store) RetryNodeApplication(ctx context.Context, id, adminID string, failedRevision int) (domain.Node, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.Node{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockResourceConsistencyTx(ctx, tx); err != nil {
+		return domain.Node{}, err
+	}
+	var machineID string
+	var agentID int64
+	var revision int
+	err = tx.QueryRow(ctx, `UPDATE nodes SET current_revision=current_revision+1,
+    apply_status='', apply_stage='', last_error='', updated_at=now()
+    WHERE id=$1 AND status='published' AND current_revision=$2 AND attempted_revision=$2
+      AND applied_revision<current_revision AND apply_status='failed'
+    RETURNING machine_id,agent_id,current_revision`, id, failedRevision).Scan(&machineID, &agentID, &revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Node{}, ErrEditVersionConflict
+	}
+	if err != nil {
+		return domain.Node{}, err
+	}
+	if err := captureNodeSnapshot(ctx, tx, id, adminID); err != nil {
+		return domain.Node{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE node_revisions SET retry_of=$3 WHERE node_id=$1 AND revision=$2`, id, revision, failedRevision); err != nil {
+		return domain.Node{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO control_changes(machine_id,node_id,event_type,revision,payload)
+     VALUES ($1,$2,'node.spec.replace',$3,jsonb_build_object('node_id',$4::bigint,'retry_of',$5::int))`,
+		machineID, id, revision, agentID, failedRevision); err != nil {
+		return domain.Node{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Node{}, err
+	}
+	return s.GetNode(ctx, id)
 }

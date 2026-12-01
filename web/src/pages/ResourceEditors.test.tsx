@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Switch } from "wouter";
 import { ApiError, api } from "../api";
 import { AdminNavigation } from "../components/AdminNavigation";
-import { demoGroups, demoMachines, demoNodes, demoOutbounds, demoPlans, demoRoutes, demoSettings, demoUsers } from "../mock";
+import { demoGroups, demoMachines, demoNodes, demoOutbounds, demoPlans, demoResource, demoRoutes, demoSettings, demoUsers } from "../mock";
 import { AccessGroupsPage, MachinesPage, OutboundsPage, PlansPage, RoutesPage, UsersPage } from "./ResourcePages";
 import { NodeEditorPage } from "./NodeEditorPage";
 
@@ -11,9 +11,10 @@ const resources: Record<string, unknown> = { "/machines": demoMachines, "/nodes"
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
   vi.spyOn(api, "get").mockImplementation(async (path) => {
+    if (path.startsWith("/users/") || path.includes("/statement?") || path.endsWith("/upgrade-history")) return demoResource(path) as never;
     if (path.startsWith("/settings/")) return (demoSettings[path.split("/")[2]] ?? []) as never;
     if (path.startsWith("/nodes/")) return demoNodes.find((node) => node.id === path.split("/")[2]) as never;
-    return resources[path] as never;
+    return resources[path.split("?")[0]] as never;
   });
 });
 
@@ -30,12 +31,17 @@ describe("standalone resource editors", () => {
     [UsersPage, "/users", demoUsers[0].id, "编辑订阅账号", "账号名称", demoUsers[0].name],
     [RoutesPage, "/routes", demoRoutes[0].id, "编辑路由策略", "策略名称", demoRoutes[0].name],
     [OutboundsPage, "/outbounds", demoOutbounds[0].id, "编辑出站", "出站名称", demoOutbounds[0].name],
-  ] as const)("loads resource directly from the existing list API", async (Component, base, id, title, label, value) => {
+  ] as const)("loads the selected resource using its available read API", async (Component, base, id, title, label, value) => {
     open(Component, base, `/${id}/edit`);
     const form = await screen.findByRole("form", { name: title });
     expect((within(form).getByLabelText(new RegExp(label)) as HTMLInputElement).value).toBe(value);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(api.get).not.toHaveBeenCalledWith(`${base}/${id}`, expect.anything());
+    if (base === "/users") {
+      expect(api.get).toHaveBeenCalledWith(`${base}/${id}`, expect.anything());
+      expect(api.get).not.toHaveBeenCalledWith(base, expect.anything());
+    } else {
+      expect(api.get).not.toHaveBeenCalledWith(`${base}/${id}`, expect.anything());
+    }
   });
 
   it("never turns a missing record into a create form", async () => {
@@ -64,6 +70,35 @@ describe("standalone resource editors", () => {
     await screen.findByText("返回的列表");
     expect(api.patch).toHaveBeenCalledWith(`/plans/${demoPlans[0].id}`, expect.objectContaining({ traffic_limit_bytes: 12 * 1024 ** 3 }), { configVersion: demoPlans[0].config_version });
     expect(new URLSearchParams(location.search).get("q")).toBe("标准");
+  });
+
+  it("loads the account statement only on expansion and distinguishes pulls from connections", async () => {
+    const account = demoUsers[0];
+    open(UsersPage, "/users", `/${account.id}/edit`);
+    const summary = await screen.findByText("账号流量对账与访问记录");
+    const path = `/users/${account.id}/statement?page=1`;
+    expect(api.get).not.toHaveBeenCalledWith(path, expect.anything());
+    fireEvent.click(summary);
+    await screen.findByText("最近订阅拉取");
+    expect(screen.getByText("最近节点连接")).toBeTruthy();
+    expect(api.get).toHaveBeenCalledWith(path, expect.anything());
+  });
+
+  it("loads the selected machine's upgrade history only on expansion", async () => {
+    const machine = demoMachines[0];
+    const path = `/machines/${machine.id}/upgrade-history`;
+    vi.mocked(api.get).mockImplementation(async url => (url === path ? [
+      { target: "v2.0.16", agent_version: "v2.0.15", status: "queued", error: "", updated: "2026-12-01T10:02:00Z" },
+      { target: "v2.0.16", agent_version: "v2.0.15", status: "failed", previous: true, error: "下载超时", updated: "2026-12-01T10:00:00Z" },
+    ] : resources[url]) as never);
+    open(MachinesPage, "/machines", `/${machine.id}/edit`);
+    const summary = await screen.findByText("Agent 心跳与最近升级");
+    expect(api.get).not.toHaveBeenCalledWith(path, expect.anything());
+    fireEvent.click(summary);
+    await screen.findByText("最近升级批次");
+    expect(screen.getByText(/v2.0.15 → v2.0.16.*等待下发/)).toBeTruthy();
+    expect(screen.getByText(/重试前升级失败.*下载超时/)).toBeTruthy();
+    expect(api.get).toHaveBeenCalledWith(path, expect.anything());
   });
 
   it("updates the account review without mirroring the portal password or subscription identity", async () => {

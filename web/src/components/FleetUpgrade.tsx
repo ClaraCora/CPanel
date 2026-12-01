@@ -8,7 +8,7 @@ import type { FleetBatch, FleetItem, FleetStatus, Machine } from "../types";
 import { Button, DetailDialog, formatPreciseDate, useToast } from "./ui";
 
 const path = "/agent-upgrade-batches";
-const labels: Record<FleetStatus, string> = {
+export const fleetStatusLabels: Record<FleetStatus, string> = {
   waiting_online: "待上线", queued: "等待下发", dispatched: "已下发", acknowledged: "正在升级",
   succeeded: "升级成功", already_current: "已是目标版本", failed: "升级失败", timed_out: "升级超时",
 };
@@ -58,7 +58,7 @@ export function FleetUpgrade({ machines, ready, refreshMachines }: Props) {
     <DetailDialog open={Boolean(plan)} title="确认升级全部 Agent" className="fleet-dialog" onClose={() => { if (!busy) setPlan(null); }}>
       {plan && <><p>全部 {plan.machines.length} 台服务器加入任务。在线机器在下次心跳领取升级，离线机器重新连接后自动继续。</p>
         <div className="fleet-target"><span>目标版本</span><strong className="mono">{plan.target || "暂时无法获取"}</strong></div>
-        <ul className="fleet-items">{plan.machines.map(m => <li key={m.id}><div><strong>{m.name}</strong><small>{m.agent_version || "未接入"}</small></div><span>{sameAgentVersion(m.agent_version, plan.target) ? "已是目标版本" : m.status === "online" ? "在线待升级" : "待上线"}</span></li>)}</ul>
+        <ul className="fleet-items">{plan.machines.map(m => <li key={m.id}><div><strong>{m.name}</strong><small>{m.agent_version || "未接入"}</small></div><span>{m.agent_ahead_of_release ? "已安装版本高于目标" : sameAgentVersion(m.agent_version, plan.target) ? "已是目标版本" : m.status === "online" ? "在线待升级" : "待上线"}</span></li>)}</ul>
         <footer className="fleet-actions"><Button disabled={busy} onClick={() => setPlan(null)}>取消</Button>{plan.target
           ? <Button variant="primary" loading={busy} onClick={() => void submit()}>升级全部 {plan.machines.length} 台</Button>
           : <Button onClick={() => { setPlan(null); void refreshMachines(); }}>重新检查版本</Button>}</footer></>}
@@ -99,7 +99,7 @@ function FleetProgress({ initial, onClose }: { initial: FleetBatch; onClose: () 
     <progress max={Math.max(items.length, 1)} value={completed} aria-label="已达目标版本的机器比例" />
     {(batch.error || batch.refreshError) && <div role="alert" className="form-alert">{batch.error || batch.refreshError} <Button onClick={() => void batch.reload()}>重新加载</Button></div>}
     <ul className="fleet-items">{items.map(item => <li key={item.machine_id}><div><strong>{item.machine_name}</strong><small>{item.agent_version || "未接入"} · {formatPreciseDate(item.updated_at)}</small>{item.error && <small className="fleet-error">{item.error}</small>}</div>
-      <span className={retryable(item.status) ? "fleet-error" : achieved(item.status) ? "text-success" : ""}>{labels[item.status] || item.status}</span>
+      <span className={retryable(item.status) ? "fleet-error" : achieved(item.status) ? "text-success" : ""}>{fleetStatusLabels[item.status] || item.status}</span>
       {retryable(item.status) && <Button loading={pending === item.machine_id} disabled={Boolean(pending)} aria-label={`重试 ${item.machine_name}`} onClick={() => void retry(item)}><RefreshCw size={14} />重试</Button>}</li>)}</ul>
     <footer className="fleet-actions"><Button onClick={onClose}>关闭</Button></footer>
   </DetailDialog>;

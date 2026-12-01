@@ -35,6 +35,7 @@ type Machine struct {
 	Notes                      string          `json:"notes,omitempty"`
 	Status                     string          `json:"status"`
 	AgentVersion               string          `json:"agent_version"`
+	AgentAheadOfRelease        bool            `json:"agent_ahead_of_release,omitempty"`
 	LatestAgentVersion         string          `json:"latest_agent_version"`
 	KernelType                 string          `json:"kernel_type"`
 	Capabilities               json.RawMessage `json:"capabilities"`
@@ -236,6 +237,7 @@ type PlanUpdate struct {
 }
 
 type User struct {
+	ConfigVersion             int64      `json:"config_version,omitempty"`
 	ID                        string     `json:"id"`
 	AgentID                   int64      `json:"agent_id"`
 	Role                      string     `json:"role"`
@@ -382,6 +384,10 @@ type Overview struct {
 	MachinesOffline      int            `json:"machines_offline"`
 	NodesTotal           int            `json:"nodes_total"`
 	NodesPublished       int            `json:"nodes_published"`
+	NodesDraft           int            `json:"nodes_draft"`
+	NodesPending         int            `json:"nodes_pending"`
+	NodesFailed          int            `json:"nodes_failed"`
+	NodesDisabled        int            `json:"nodes_disabled"`
 	AdminsActive         int            `json:"admins_active"`
 	UsersActive          int            `json:"users_active"`
 	FriendsActive        int            `json:"friends_active"`

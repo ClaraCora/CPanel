@@ -24,6 +24,7 @@ import {
   formatPreciseDate,
   useToast,
 } from "../components/ui";
+import { NodeBatchNames } from "../components/NodeBatchNames";
 import { ResourceCategoryFilters, ResourceDate, ResourceListFooter, ResourceListNote, ResourceListSurface } from "../components/ResourceList";
 import { useResource } from "../hooks";
 import { editorHref, useRestoreList } from "../navigation";
@@ -32,13 +33,15 @@ import { creationIntent } from "../mutations";
 
 const currentApplicationFailed = (node: Node) => node.apply_status === "failed" && node.attempted_revision === node.current_revision;
 function matchesNodeStatus(node: Node, status: string) {
-  if (status === "draft") return node.status === "draft" || node.has_draft;
+  if (status === "draft") return node.status === "draft" || (node.status === "published" && node.has_draft);
+  if (status === "pending") return node.status === "published" && node.applied_revision !== node.current_revision && !currentApplicationFailed(node);
   if (status === "error") return node.status === "error" || (node.status === "published" && currentApplicationFailed(node));
   return !status || node.status === status;
 }
 const hasConfigVersion = (node: Node): node is Node & { config_version: number } => Number.isSafeInteger(node.config_version) && (node.config_version ?? 0) > 0;
 const versionConflict = (reason: unknown) => reason instanceof ApiError && ["EDIT_VERSION_CONFLICT", "CONFIG_VERSION_CONFLICT"].includes(reason.code);
-type PublishIntent = { key: string; configVersion: number };
+type NodeAction = "publish" | "retry-apply";
+type PublishIntent = { key: string; configVersion: number; action: NodeAction; revision: number };
 
 export function NodesPage() {
   const [refreshInterval, setRefreshInterval] = useState(15_000);
@@ -116,17 +119,17 @@ export function NodesPage() {
     setParams(query, { replace: true });
   }
 
-  async function publish(node: Node) {
+  async function publish(node: Node, action: NodeAction) {
     if (locks.current.has(node.id) || !canMutate(node)) return;
     locks.current.add(node.id);
     setPublishing((current) => new Set(current).add(node.id));
     try {
-      if (!publishIntents.current.has(node.id)) publishIntents.current.set(node.id, { key: creationIntent()({ id: node.id }), configVersion: node.config_version });
+      if (!publishIntents.current.has(node.id)) publishIntents.current.set(node.id, { key: creationIntent()({ id: node.id }), configVersion: node.config_version, action, revision: node.current_revision });
       const intent = publishIntents.current.get(node.id)!;
-      await api.post(`/nodes/${node.id}/publish`, undefined, { idempotencyKey: intent.key, configVersion: intent.configVersion });
+      await api.post(`/nodes/${node.id}/${intent.action}`, intent.action === "retry-apply" ? { revision: intent.revision } : undefined, { idempotencyKey: intent.key, configVersion: intent.configVersion });
       publishIntents.current.delete(node.id);
       setPendingPublications((current) => new Set([...current].filter((id) => id !== node.id)));
-      toast(`${node.name} 配置已提交，等待 Agent 应用`);
+      toast(intent.action === "retry-apply" ? `${node.name} 已重新下发版本 ${intent.revision} 的配置，等待 Agent 应用` : `${node.name} 配置已提交，等待 Agent 应用`);
       await reload();
     } catch (reason) {
       if (versionConflict(reason)) rejectConflict(node.id);
@@ -188,13 +191,13 @@ export function NodesPage() {
       <PageHeader
         title="节点"
         description="维护 Corade 运行的入站服务配置"
-        actions={<><DataFreshness lastSuccessAt={lastSuccessAt} stale={stale} refreshing={refreshing} error={refreshError} /><Button disabled={loading || refreshing || publishing.size > 0 || Boolean(changingStatus) || deleting} onClick={refresh}><RefreshCw size={16} />刷新</Button><Link className="button button--primary" to={editorHref("/nodes")}><Plus size={16} />添加节点</Link></>}
+        actions={<><DataFreshness lastSuccessAt={lastSuccessAt} stale={stale} refreshing={refreshing} error={refreshError} /><Button disabled={loading || refreshing || publishing.size > 0 || Boolean(changingStatus) || deleting} onClick={refresh}><RefreshCw size={16} />刷新</Button><NodeBatchNames nodes={filtered.filter((node) => !conflicts.has(node.id) && !pendingPublications.has(node.id))} disabled={loading || Boolean(error) || publishing.size > 0 || Boolean(changingStatus) || deleting} onSaved={() => reload(true)} /><Link className="button button--primary" to={editorHref("/nodes")}><Plus size={16} />添加节点</Link></>}
       />
       {conflicts.size > 0 && <div className="form-alert" role="alert">节点配置已变化，请刷新列表并检查最新状态后再操作。<Button onClick={refresh} disabled={publishing.size > 0 || Boolean(changingStatus) || deleting}>刷新并检查最新状态</Button></div>}
       <ResourceListSurface>
         <ResourceCategoryFilters label="节点分类筛选" countsReady={!loading && !error} value={status} options={[
           { value: "", label: "全部", count: nodes.length },
-          ...[{ value: "published", label: "已发布" }, { value: "draft", label: "待发布" }, { value: "disabled", label: "已停用" }, { value: "error", label: "异常" }].map((option) => ({ ...option, count: nodes.filter((node) => matchesNodeStatus(node, option.value)).length })),
+          ...[{ value: "published", label: "已发布" }, { value: "draft", label: "待发布" }, { value: "pending", label: "等待应用" }, { value: "disabled", label: "已停用" }, { value: "error", label: "异常" }].map((option) => ({ ...option, count: nodes.filter((node) => matchesNodeStatus(node, option.value)).length })),
         ]} onChange={(value) => { syncFilters({ status: value }); }} />
         <div className="toolbar">
           <label className="search-box"><Search size={16} aria-hidden="true" /><span className="sr-only">搜索节点</span><input name="node-search" autoComplete="off" value={search} onChange={(event) => { syncFilters({ search: event.target.value }); }} placeholder="搜索名称、服务器、协议或端口…" /></label>
@@ -211,11 +214,16 @@ export function NodesPage() {
                 <td data-label="服务器"><Link className="cell-primary" to={editorHref("/machines", node.machine_id)}>{node.machine_name}</Link></td>
                 <td data-label="协议 / 监听"><span className="protocol-label">{node.protocol}</span><span className="resource-id mono">{node.listen_ip}:{node.server_port}</span></td>
                 <td data-label="配置版本"><span className="version-pair"><span>已应用 <b className="mono">{node.applied_revision}</b></span><span>当前 <b className="mono">{node.current_revision}</b></span></span>{node.has_draft && <span className="resource-id text-warning">有未发布修改</span>}{node.status === "published" && node.applied_revision !== node.current_revision && <span className={`resource-id ${currentApplicationFailed(node) ? "text-danger" : "text-warning"}`}>{currentApplicationFailed(node) ? `版本 ${node.attempted_revision ?? node.current_revision} 应用失败` : node.received_revision === node.current_revision ? "Agent 已接收，等待应用" : "等待 Agent 接收并应用"}</span>}<span className="resource-id">{node.kernel_type === "singbox" ? "sing-box" : "Xray"}</span></td>
-                <td data-label="状态"><StatusBadge status={node.status} />{!hasConfigVersion(node) && <span className="cell-error">缺少配置版本，请刷新后再操作</span>}{pendingPublications.has(node.id) && !conflicts.has(node.id) && <span className="resource-id text-warning">上次发布未完成，可重试确认</span>}{node.last_error && <span className="cell-error">{node.attempted_revision && node.attempted_revision !== node.current_revision ? `上次版本 ${node.attempted_revision}：` : ""}{node.last_error}</span>}</td>
+                <td data-label="状态"><StatusBadge status={node.status} />{!hasConfigVersion(node) && <span className="cell-error">缺少配置版本，请刷新后再操作</span>}{pendingPublications.has(node.id) && !conflicts.has(node.id) && <span className="resource-id text-warning">上次请求的结果待确认</span>}{node.last_error && <span className="cell-error">{node.attempted_revision && node.attempted_revision !== node.current_revision ? `上次版本 ${node.attempted_revision}：` : ""}{node.last_error}</span>}</td>
                 <td className="node-report" data-label="最后上报"><ResourceDate value={node.last_report_at} formatted={formatPreciseDate(node.last_report_at)} /></td>
                 <td className="row-actions" data-label="操作"><div className="clear-row-actions">
                   <Link className="clear-row-edit" to={editorHref("/nodes", node.id)} aria-label={`编辑 ${node.name}`}>编辑</Link>
-                  {(node.has_draft || node.status === "draft" || node.status === "error" || currentApplicationFailed(node) || pendingPublications.has(node.id)) && <button type="button" className="icon-button" aria-busy={publishing.has(node.id) || undefined} aria-label={`${pendingPublications.has(node.id) ? "重试确认发布" : "发布"} ${node.name}`} title={pendingPublications.has(node.id) ? "使用同一操作标识确认上次发布结果" : "发布配置"} disabled={locks.current.has(node.id) || !hasConfigVersion(node) || conflicts.has(node.id)} onClick={() => void publish(node)}>{publishing.has(node.id) ? <span className="mini-spinner" aria-hidden="true" /> : <Rocket size={16} />}</button>}
+                  {pendingPublications.has(node.id) ? (
+                    <button type="button" className="icon-button" aria-label={`${publishIntents.current.get(node.id)?.action === "retry-apply" ? "确认重试应用" : "重试确认发布"} ${node.name}`} title="使用同一操作标识确认上次请求结果" disabled={publishing.has(node.id) || conflicts.has(node.id)} onClick={() => void publish(node, publishIntents.current.get(node.id)!.action)}><RefreshCw size={16} /></button>
+                  ) : <>
+                    {(node.has_draft || node.status === "draft" || node.status === "error") && <button type="button" className="icon-button" aria-label={`发布 ${node.name}`} title="发布配置" disabled={locks.current.has(node.id) || !hasConfigVersion(node) || conflicts.has(node.id)} onClick={() => void publish(node, "publish")}><Rocket size={16} /></button>}
+                    {node.status === "published" && currentApplicationFailed(node) && <button type="button" className="icon-button" aria-label={`重试应用 ${node.name}`} title={`重试应用已发布的版本 ${node.current_revision}`} disabled={locks.current.has(node.id) || !hasConfigVersion(node) || conflicts.has(node.id)} onClick={() => void publish(node, "retry-apply")}><RefreshCw size={16} /></button>}
+                  </>}
                   <RowMenu className="resource-menu" label={`${node.name} 更多操作`}>
                     <Link to={editorHref("/nodes", node.id).replace("/edit?", "/history?")}>版本历史</Link>
                     <Link to={editorHref("/nodes", node.id)}><Edit3 size={15} />编辑节点</Link>

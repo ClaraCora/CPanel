@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,14 +26,20 @@ func (s *Store) Overview(ctx context.Context, rankingPeriod string) (domain.Over
 			(SELECT count(*) FROM machines WHERE status <> 'archived'),
 			(SELECT count(*) FROM machines WHERE status = 'online'),
 			(SELECT count(*) FROM machines WHERE status = 'offline'),
-			(SELECT count(*) FROM nodes WHERE status <> 'archived'),
-			(SELECT count(*) FROM nodes WHERE status = 'published'),
+			node_counts.total,node_counts.published,node_counts.draft,node_counts.pending,node_counts.failed,node_counts.disabled,
 			(SELECT count(*) FROM users WHERE role='admin' AND status='active'),
 			(SELECT count(*) FROM users WHERE role='user' AND status='active'),
 			(SELECT count(*) FROM users WHERE role='friend' AND status='active')
+		FROM (SELECT count(*) AS total,
+			count(*) FILTER (WHERE status='published') AS published,
+			count(*) FILTER (WHERE status='draft' OR (status='published' AND d.node_id IS NOT NULL)) AS draft,
+			count(*) FILTER (WHERE status='published' AND applied_revision<>current_revision AND NOT (apply_status='failed' AND attempted_revision=current_revision)) AS pending,
+			count(*) FILTER (WHERE status='error' OR (status='published' AND apply_status='failed' AND attempted_revision=current_revision)) AS failed,
+			count(*) FILTER (WHERE status='disabled') AS disabled
+			FROM nodes n LEFT JOIN node_drafts d ON d.node_id=n.id WHERE n.status<>'archived') node_counts
 	`).Scan(
 		&overview.MachinesTotal, &overview.MachinesOnline, &overview.MachinesOffline,
-		&overview.NodesTotal, &overview.NodesPublished, &overview.AdminsActive, &overview.UsersActive,
+		&overview.NodesTotal, &overview.NodesPublished, &overview.NodesDraft, &overview.NodesPending, &overview.NodesFailed, &overview.NodesDisabled, &overview.AdminsActive, &overview.UsersActive,
 		&overview.FriendsActive,
 	)
 	if err != nil {
@@ -224,6 +231,9 @@ func (s *Store) RequestMachineAgentUpgrade(ctx context.Context, machineID, lates
 	}
 	if pending {
 		return domain.AgentUpgradeTask{}, ErrAgentUpgradePending
+	}
+	if InstalledAgentIsNewer(currentVersion, latestVersion) {
+		return domain.AgentUpgradeTask{}, ErrAgentAlreadyNewer
 	}
 	if latestVersion != "" && sameAgentVersion(currentVersion, latestVersion) {
 		return domain.AgentUpgradeTask{}, ErrAgentAlreadyLatest
@@ -935,6 +945,13 @@ func (s *Store) UpdateAccessGroup(ctx context.Context, groupID string, input dom
 		return domain.AccessGroup{}, err
 	}
 	defer tx.Rollback(ctx)
+	var oldStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM access_groups WHERE id=$1 AND status<>'archived' FOR UPDATE`, groupID).Scan(&oldStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.AccessGroup{}, ErrNotFound
+		}
+		return domain.AccessGroup{}, err
+	}
 	command, err := tx.Exec(ctx, `UPDATE access_groups SET
 		name=COALESCE(NULLIF(BTRIM($2),''),name),notes=COALESCE($3,notes),status=COALESCE($4,status),updated_at=now()
 		WHERE id=$1 AND status <> 'archived'`, groupID, input.Name, input.Notes, input.Status)
@@ -944,20 +961,37 @@ func (s *Store) UpdateAccessGroup(ctx context.Context, groupID string, input dom
 	if command.RowsAffected() == 0 {
 		return domain.AccessGroup{}, ErrNotFound
 	}
+	var changedNodes []string
 	if input.NodeIDs != nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM access_group_nodes WHERE access_group_id=$1`, groupID); err != nil {
+		// Preserve unchanged bindings, including the start of their authorization interval.
+		rows, err := tx.Query(ctx, `DELETE FROM access_group_nodes WHERE access_group_id=$1 AND NOT(node_id=ANY($2::text[])) RETURNING node_id`, groupID, append([]string{}, (*input.NodeIDs)...))
+		if err != nil {
 			return domain.AccessGroup{}, err
 		}
-		for _, nodeID := range *input.NodeIDs {
-			if _, err := tx.Exec(ctx, `INSERT INTO access_group_nodes(access_group_id,node_id) VALUES($1,$2)`, groupID, nodeID); err != nil {
-				return domain.AccessGroup{}, mapError(err)
-			}
+		changedNodes, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return domain.AccessGroup{}, err
+		}
+		rows, err = tx.Query(ctx, `INSERT INTO access_group_nodes(access_group_id,node_id)
+			SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING RETURNING node_id`, groupID, *input.NodeIDs)
+		if err != nil {
+			return domain.AccessGroup{}, mapError(err)
+		}
+		added, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return domain.AccessGroup{}, mapError(err)
+		}
+		changedNodes = append(changedNodes, added...)
+	}
+	statusChanged := input.Status != nil && *input.Status != oldStatus
+	if statusChanged || len(changedNodes) > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO control_changes(machine_id,node_id,event_type,revision,payload)
+			SELECT machine_id,id,'node.members.replace',current_revision,jsonb_build_object('node_id',agent_id) FROM nodes n
+			WHERE status='published' AND (id=ANY($2::text[]) OR ($3 AND EXISTS(SELECT 1 FROM access_group_nodes WHERE access_group_id=$1 AND node_id=n.id)))`, groupID, changedNodes, statusChanged); err != nil {
+			return domain.AccessGroup{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.AccessGroup{}, err
-	}
-	if err := s.NotifyAllPublishedNodes(ctx); err != nil {
 		return domain.AccessGroup{}, err
 	}
 	items, err := s.ListAccessGroups(ctx)
@@ -1016,7 +1050,25 @@ func (s *Store) CreatePlan(ctx context.Context, input domain.PlanCreate) (domain
 }
 
 func (s *Store) UpdatePlan(ctx context.Context, planID string, input domain.PlanUpdate) (domain.Plan, error) {
-	command, err := s.pool.Exec(ctx, `UPDATE plans SET
+	location := loadTrafficLocation(s.SettingString(ctx, "site", "timezone", "Asia/Shanghai"))
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.Plan{}, err
+	}
+	defer tx.Rollback(ctx)
+	// Direct account and plan assignments share the middleware lock order.
+	if err := lockResourceConsistencyTx(ctx, tx); err != nil {
+		return domain.Plan{}, err
+	}
+	var before domain.Plan
+	if err := tx.QueryRow(ctx, `SELECT access_group_id,traffic_limit_bytes,speed_limit_mbps,device_limit,reset_strategy
+		FROM plans WHERE id=$1 AND status<>'archived' FOR UPDATE`, planID).Scan(&before.AccessGroupID, &before.TrafficLimitBytes, &before.SpeedLimitMbps, &before.DeviceLimit, &before.ResetStrategy); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Plan{}, ErrNotFound
+		}
+		return domain.Plan{}, err
+	}
+	command, err := tx.Exec(ctx, `UPDATE plans SET
 		access_group_id=COALESCE(NULLIF(BTRIM($2),''),access_group_id),name=COALESCE(NULLIF(BTRIM($3),''),name),
 		traffic_limit_bytes=COALESCE($4,traffic_limit_bytes),speed_limit_mbps=COALESCE($5,speed_limit_mbps),
 		device_limit=COALESCE($6,device_limit),reset_strategy=COALESCE($7,reset_strategy),
@@ -1030,10 +1082,40 @@ func (s *Store) UpdatePlan(ctx context.Context, planID string, input domain.Plan
 	if command.RowsAffected() == 0 {
 		return domain.Plan{}, ErrNotFound
 	}
-	if _, err := s.ReconcileTrafficUsage(ctx); err != nil {
-		return domain.Plan{}, err
+	groupChanged := input.AccessGroupID != nil && strings.TrimSpace(*input.AccessGroupID) != "" && strings.TrimSpace(*input.AccessGroupID) != before.AccessGroupID
+	resetChanged := input.ResetStrategy != nil && *input.ResetStrategy != before.ResetStrategy
+	quotaChanged := input.TrafficLimitBytes != nil && *input.TrafficLimitBytes != before.TrafficLimitBytes
+	speedChanged := input.SpeedLimitMbps != nil && *input.SpeedLimitMbps != before.SpeedLimitMbps
+	devicesChanged := input.DeviceLimit != nil && *input.DeviceLimit != before.DeviceLimit
+	if resetChanged {
+		rows, err := tx.Query(ctx, `SELECT id FROM users WHERE plan_id=$1 AND status<>'archived' ORDER BY agent_id FOR NO KEY UPDATE`, planID)
+		if err != nil {
+			return domain.Plan{}, err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return domain.Plan{}, err
+		}
+		if _, err := reconcileLockedAccounts(ctx, tx, ids, location, false); err != nil {
+			return domain.Plan{}, err
+		}
 	}
-	if err := s.NotifyAllPublishedNodes(ctx); err != nil {
+	if groupChanged || resetChanged || quotaChanged || speedChanged || devicesChanged {
+		if _, err := tx.Exec(ctx, `WITH affected AS (
+			SELECT COALESCE(u.access_group_override_id,p.access_group_id) AS new_group, COALESCE(u.access_group_override_id,$2) AS old_group
+			FROM users u JOIN plans p ON p.id=u.plan_id
+			WHERE u.plan_id=$1 AND u.status<>'archived' AND (
+				($3 AND u.access_group_override_id IS NULL) OR $4 OR ($5 AND u.traffic_limit_override_bytes IS NULL)
+				OR ($6 AND u.speed_limit_override_mbps IS NULL) OR ($7 AND u.device_limit_override IS NULL)
+			)
+		) INSERT INTO control_changes(machine_id,node_id,event_type,revision,payload)
+		SELECT n.machine_id,n.id,'node.members.replace',n.current_revision,jsonb_build_object('node_id',n.agent_id)
+		FROM nodes n WHERE n.status='published' AND EXISTS(SELECT 1 FROM access_group_nodes gn JOIN affected a ON gn.access_group_id IN(a.old_group,a.new_group) WHERE gn.node_id=n.id)`,
+			planID, before.AccessGroupID, groupChanged, resetChanged, quotaChanged, speedChanged, devicesChanged); err != nil {
+			return domain.Plan{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return domain.Plan{}, err
 	}
 	items, err := s.ListPlans(ctx)
@@ -1048,23 +1130,39 @@ func (s *Store) UpdatePlan(ctx context.Context, planID string, input domain.Plan
 	return domain.Plan{}, ErrNotFound
 }
 
-func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
-	if err := s.EnsureAdminUsers(ctx); err != nil {
-		return nil, err
-	}
-	if _, err := s.ReconcileTrafficUsage(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT u.id,u.agent_id,u.role,u.plan_id,p.name,u.access_group_override_id,u.name,u.email,u.uuid,
+const userListColumns = `SELECT u.config_version,u.id,u.agent_id,u.role,u.plan_id,p.name,u.access_group_override_id,u.name,u.email,u.uuid,
 		       u.subscription_token_prefix,(COALESCE(u.subscription_token_plain,'') <> ''),u.status,
 		       COALESCE(u.portal_login,''),(u.portal_password_hash IS NOT NULL),
 		       u.traffic_limit_override_bytes,u.speed_limit_override_mbps,
 		       u.device_limit_override,u.traffic_used_bytes,
 		       COALESCE(u.traffic_limit_override_bytes,p.traffic_limit_bytes,0),
-		       u.traffic_reset_at,u.expires_at,u.notes,u.created_at,u.updated_at
-		FROM users u LEFT JOIN plans p ON p.id=u.plan_id
-		WHERE u.status <> 'archived' ORDER BY u.created_at DESC`)
+		       u.traffic_reset_at,u.expires_at,u.notes,u.created_at,u.updated_at`
+const userListFrom = ` FROM users u LEFT JOIN plans p ON p.id=u.plan_id WHERE u.status <> 'archived'`
+const userListOrder = ` ORDER BY u.created_at DESC, u.id DESC`
+
+func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
+	return scanUserList(s.pool.Query(ctx, userListColumns+userListFrom+userListOrder))
+}
+
+func (s *Store) GetUser(ctx context.Context, id string) (domain.User, error) {
+	var item domain.User
+	err := scanUser(s.pool.QueryRow(ctx, userListColumns+userListFrom+` AND u.id=$1`, id), &item)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.User{}, ErrNotFound
+	}
+	return item, err
+}
+
+func scanUser(row pgx.Row, item *domain.User) error {
+	return row.Scan(&item.ConfigVersion, &item.ID, &item.AgentID, &item.Role, &item.PlanID, &item.PlanName,
+		&item.AccessGroupOverrideID, &item.Name, &item.Email, &item.UUID, &item.SubscriptionTokenPrefix,
+		&item.SubscriptionAvailable, &item.Status, &item.PortalLogin, &item.PortalEnabled,
+		&item.TrafficLimitOverrideBytes, &item.SpeedLimitOverrideMbps,
+		&item.DeviceLimitOverride, &item.TrafficUsedBytes, &item.TrafficLimitBytes, &item.TrafficResetAt, &item.ExpiresAt,
+		&item.Notes, &item.CreatedAt, &item.UpdatedAt)
+}
+
+func scanUserList(rows pgx.Rows, err error) ([]domain.User, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -1072,12 +1170,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	items := make([]domain.User, 0)
 	for rows.Next() {
 		var item domain.User
-		if err := rows.Scan(&item.ID, &item.AgentID, &item.Role, &item.PlanID, &item.PlanName,
-			&item.AccessGroupOverrideID, &item.Name, &item.Email, &item.UUID, &item.SubscriptionTokenPrefix,
-			&item.SubscriptionAvailable, &item.Status, &item.PortalLogin, &item.PortalEnabled,
-			&item.TrafficLimitOverrideBytes, &item.SpeedLimitOverrideMbps,
-			&item.DeviceLimitOverride, &item.TrafficUsedBytes, &item.TrafficLimitBytes, &item.TrafficResetAt, &item.ExpiresAt,
-			&item.Notes, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := scanUser(rows, &item); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -1159,6 +1252,9 @@ func (s *Store) UpdateUser(ctx context.Context, userID string, input domain.User
 		return domain.User{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockResourceConsistencyTx(ctx, tx); err != nil {
+		return domain.User{}, err
+	}
 	var adminLinked bool
 	var currentPlanID *string
 	var currentExpiry *time.Time
@@ -1216,22 +1312,23 @@ func (s *Store) UpdateUser(ctx context.Context, userID string, input domain.User
 			return domain.User{}, err
 		}
 	}
+	if (currentPlanID == nil) != (resultingPlanID == nil) ||
+		currentPlanID != nil && resultingPlanID != nil && *currentPlanID != *resultingPlanID {
+		if _, err := updateAccountUsage(ctx, tx, userID, time.Now(), location, [2]int64{}); err != nil {
+			return domain.User{}, err
+		}
+	}
 	if err := notifyAllPublishedNodesTx(ctx, tx); err != nil {
 		return domain.User{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.User{}, err
-	}
-	items, err := s.ListUsers(ctx)
+	users, err := scanUserList(tx.Query(ctx, userListColumns+userListFrom+` AND u.id=$1`, userID))
 	if err != nil {
 		return domain.User{}, err
 	}
-	for _, item := range items {
-		if item.ID == userID {
-			return item, nil
-		}
+	if len(users) != 1 {
+		return domain.User{}, ErrNotFound
 	}
-	return domain.User{}, ErrNotFound
+	return users[0], tx.Commit(ctx)
 }
 
 func (s *Store) UserSubscriptionToken(ctx context.Context, userID string) (string, error) {
@@ -1352,12 +1449,12 @@ func (s *Store) ArchiveRoutePolicy(ctx context.Context, routeID string) error {
 	if status == "archived" {
 		return ErrNotFound
 	}
-	var nodeCount int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM nodes WHERE $1 IN (route_policy_id,admin_route_policy_id,member_route_policy_id) AND status <> 'archived'`, routeID).Scan(&nodeCount); err != nil {
+	bindings, err := policyBindingsTx(ctx, tx, routeID)
+	if err != nil {
 		return err
 	}
-	if nodeCount > 0 {
-		return ErrRoutePolicyInUse
+	if len(bindings) > 0 {
+		return withPolicyBindings(ErrRoutePolicyInUse, bindings)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE route_policies SET status='archived',updated_at=now() WHERE id=$1`, routeID); err != nil {
 		return err
@@ -1414,8 +1511,31 @@ func (s *Store) UpdateRoutePolicy(ctx context.Context, routeID, adminID string, 
 	if err := s.validateRoutePolicyMutationTx(ctx, tx, routeID, resultingStatus, resultingScope, resultingDefaultTag, resultingRules); err != nil {
 		return domain.RoutePolicy{}, err
 	}
-	var updatedRevision = currentRevision
-	if input.Rules != nil || input.DefaultOutboundTag != nil || input.Scope != nil || input.Status != nil {
+	// The editor sends the complete configuration even for a notes-only edit.
+	// Marshal the typed rules to compare omitempty fields consistently with JSONB.
+	rawCurrent, err := json.Marshal(currentRules)
+	if err != nil {
+		return domain.RoutePolicy{}, err
+	}
+	rawResult, err := json.Marshal(resultingRules)
+	if err != nil {
+		return domain.RoutePolicy{}, err
+	}
+	rulesChanged := (len(currentRules) != 0 || len(resultingRules) != 0) && !bytes.Equal(rawCurrent, rawResult)
+	// Older imports may predate input normalization. Compare the historical
+	// spelling through the same validation used for the form, retaining the
+	// original stored revision if its normalized contents are identical.
+	if rulesChanged && domain.ValidateRoutePolicyRules(currentRules) == nil {
+		canonicalCurrent, err := json.Marshal(currentRules)
+		if err != nil {
+			return domain.RoutePolicy{}, err
+		}
+		rulesChanged = !bytes.Equal(canonicalCurrent, rawResult)
+	}
+	configChanged := rulesChanged || currentStatus != resultingStatus ||
+		normalizeRoutePolicyScope(currentScope) != resultingScope || currentDefaultTag != resultingDefaultTag
+	updatedRevision := currentRevision
+	if configChanged {
 		updatedRevision++
 	}
 	_, err = tx.Exec(ctx, `UPDATE route_policies SET
@@ -1425,17 +1545,11 @@ func (s *Store) UpdateRoutePolicy(ctx context.Context, routeID, adminID string, 
 	if err != nil {
 		return domain.RoutePolicy{}, mapError(err)
 	}
-	if input.Rules != nil || input.DefaultOutboundTag != nil || input.Scope != nil || input.Status != nil {
-		rawRules, err := json.Marshal(resultingRules)
-		if err != nil {
-			return domain.RoutePolicy{}, err
-		}
+	if configChanged {
 		if _, err := tx.Exec(ctx, `INSERT INTO route_policy_revisions(id,route_policy_id,revision,rules,published_by)
-			VALUES($1,$2,$3,$4,$5)`, domain.MustID("rrv"), routeID, updatedRevision, rawRules, adminID); err != nil {
+			VALUES($1,$2,$3,$4,$5)`, domain.MustID("rrv"), routeID, updatedRevision, rawResult, adminID); err != nil {
 			return domain.RoutePolicy{}, mapError(err)
 		}
-	}
-	if input.Rules != nil || input.Status != nil || input.DefaultOutboundTag != nil || input.Scope != nil {
 		if err := notifyRoutePolicyNodes(ctx, tx, routeID); err != nil {
 			return domain.RoutePolicy{}, err
 		}
@@ -1554,9 +1668,6 @@ func (s *Store) ArchiveOutbound(ctx context.Context, outboundID string) error {
 	if _, err := tx.Exec(ctx, `UPDATE outbounds SET status='archived',updated_at=now() WHERE id=$1`, outboundID); err != nil {
 		return err
 	}
-	if err := notifyAllPublishedNodeSpecs(ctx, tx); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
 }
 
@@ -1628,10 +1739,11 @@ func (s *Store) UpdateOutbound(ctx context.Context, outboundID string, input dom
 		return domain.Outbound{}, err
 	}
 	var current outboundReference
-	var currentID string
-	err = tx.QueryRow(ctx, `SELECT id,lower(tag),protocol,status,COALESCE(lower(NULLIF(proxy_tag,'')),''),kernel_support
-		FROM outbounds WHERE id=$1 AND status <> 'archived' FOR UPDATE`, outboundID).Scan(
-		&currentID, &current.Tag, &current.Protocol, &current.Status, &current.ProxyTag, &current.KernelSupport)
+	var currentSettings json.RawMessage
+	var settingsChanged bool
+	err = tx.QueryRow(ctx, `SELECT settings,($2::jsonb IS NOT NULL AND jsonb_strip_nulls(settings) IS DISTINCT FROM jsonb_strip_nulls($2::jsonb)),lower(tag),protocol,status,COALESCE(lower(NULLIF(proxy_tag,'')),''),kernel_support
+		FROM outbounds WHERE id=$1 AND status <> 'archived' FOR UPDATE`, outboundID, input.Settings).Scan(
+		&currentSettings, &settingsChanged, &current.Tag, &current.Protocol, &current.Status, &current.ProxyTag, &current.KernelSupport)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Outbound{}, ErrNotFound
 	}
@@ -1664,13 +1776,9 @@ func (s *Store) UpdateOutbound(ctx context.Context, outboundID string, input dom
 	if resulting.Status != "active" && resulting.Status != "disabled" {
 		return domain.Outbound{}, ErrConflict
 	}
-	var resultingSettings json.RawMessage
+	resultingSettings := currentSettings
 	if input.Settings != nil {
 		resultingSettings = *input.Settings
-	} else {
-		if err := tx.QueryRow(ctx, `SELECT settings FROM outbounds WHERE id=$1`, outboundID).Scan(&resultingSettings); err != nil {
-			return domain.Outbound{}, err
-		}
 	}
 	if err := domain.ValidateOutbound(resulting.Tag, resulting.Protocol, resultingSettings); err != nil {
 		return domain.Outbound{}, errors.Join(ErrConflict, err)
@@ -1690,13 +1798,8 @@ func (s *Store) UpdateOutbound(ctx context.Context, outboundID string, input dom
 	if input.Status != nil {
 		input.Status = &resulting.Status
 	}
-	if resulting.Tag != current.Tag {
-		// A tag is an application-level reference, so hold the outbound row and
-		// validate all policy/chain references before changing it.
-		if err := s.validateOutboundMutationTx(ctx, tx, resulting, current.Tag); err != nil {
-			return domain.Outbound{}, err
-		}
-	} else if resulting.Status != current.Status || input.KernelSupport != nil || input.ProxyTag != nil {
+	changedKernels := outboundChangedKernels(current, resulting, settingsChanged)
+	if current.Tag != resulting.Tag || current.Status != resulting.Status || current.Protocol != resulting.Protocol || current.ProxyTag != resulting.ProxyTag || !sameOutboundKernels(current, resulting) {
 		if err := s.validateOutboundMutationTx(ctx, tx, resulting, current.Tag); err != nil {
 			return domain.Outbound{}, err
 		}
@@ -1713,8 +1816,8 @@ func (s *Store) UpdateOutbound(ctx context.Context, outboundID string, input dom
 	if command.RowsAffected() == 0 {
 		return domain.Outbound{}, ErrNotFound
 	}
-	if outboundUpdateAffectsNodeSpecs(input) {
-		if err := notifyAllPublishedNodeSpecs(ctx, tx); err != nil {
+	if len(changedKernels) > 0 {
+		if err := notifyOutboundNodes(ctx, tx, current.Tag, resulting.Tag, changedKernels); err != nil {
 			return domain.Outbound{}, err
 		}
 	}
@@ -1731,26 +1834,6 @@ func (s *Store) UpdateOutbound(ctx context.Context, outboundID string, input dom
 		}
 	}
 	return domain.Outbound{}, ErrNotFound
-}
-
-func outboundUpdateAffectsNodeSpecs(input domain.OutboundUpdate) bool {
-	return input.Tag != nil || input.Protocol != nil || input.Settings != nil || input.ProxyTag != nil ||
-		input.KernelSupport != nil || input.Status != nil
-}
-
-func notifyAllPublishedNodeSpecs(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `WITH changed AS (
-		UPDATE nodes SET current_revision=current_revision+1,apply_status='',apply_stage='',last_error='',updated_at=now()
-		WHERE status='published'
-		RETURNING id,agent_id,machine_id,current_revision
-	)
-	INSERT INTO control_changes(machine_id,node_id,event_type,revision,payload)
-	SELECT machine_id,id,'node.spec.replace',current_revision,jsonb_build_object('node_id',agent_id)
-	FROM changed`)
-	if err != nil {
-		return err
-	}
-	return capturePublishedSnapshots(ctx, tx, "")
 }
 
 func (s *Store) NotifyAllPublishedNodes(ctx context.Context) error {

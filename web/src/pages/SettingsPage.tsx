@@ -1,3 +1,4 @@
+import { ReconciliationStatus } from "../components/ResourceOperations";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronUp, Globe, Database, Server, Network, FileKey2, Eye, EyeOff, KeyRound, LockKeyhole, RefreshCw, Save, ScrollText, Send, ShieldCheck, UserRound } from "lucide-react";
 import { useSearchParams } from "wouter";
@@ -99,6 +100,7 @@ export function SettingsPage({ admin, onAdminChange }: { admin: Admin; onAdminCh
             {section.id === "account"
               ? <AccountSettings admin={admin} onAdminChange={onAdminChange} review={section.id === active} />
               : <SystemSettingForm section={section} review={section.id === active} />}
+            {section.id === "retention" && active === section.id && <ReconciliationStatus />}
           </section>)}
       </div>
     </div>

@@ -2,6 +2,7 @@ import type { Node } from "./types";
 
 type DemoRevision = {
   revision: number;
+  retry_of?: number;
   created_at: string;
   published_by: string;
   restorable: boolean;
@@ -28,9 +29,11 @@ export function demoNodeRevisions(node: Node) {
   return structuredClone(histories.get(node.id)!);
 }
 
-export function recordDemoNodeRevision(node: Node) {
+export function recordDemoNodeRevision(node: Node, retryOf?: number) {
   const entries = histories.get(node.id) ?? [];
-  histories.set(node.id, [snapshot(node), ...entries.filter((entry) => entry.revision !== node.current_revision)]);
+  const prior = retryOf === undefined ? undefined : entries.find((entry) => entry.revision === retryOf);
+  const next = prior ? { ...structuredClone(prior), revision: node.current_revision, created_at: node.updated_at, retry_of: retryOf } : snapshot(node);
+  histories.set(node.id, [next, ...entries.filter((entry) => entry.revision !== node.current_revision)]);
 }
 
 export function restoreDemoNodeRevision(node: Node, revision: number): Node | undefined {

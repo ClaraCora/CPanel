@@ -11,7 +11,7 @@ export type ClearListOptions<T> = {
   searchText?: (item: T) => string;
   note: string;
   categories?: { value: string; label: string; matches: (item: T) => boolean }[];
-  filter?: { label: string; allLabel: string; value: (item: T) => string };
+  filter?: { label: string; allLabel: string; options?: string[]; value: (item: T) => string };
 };
 export type FieldSpec = {
   key: string;

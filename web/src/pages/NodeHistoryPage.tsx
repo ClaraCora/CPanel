@@ -13,7 +13,7 @@ import { creationIntent } from "../mutations";
 import type { Node } from "../types";
 import "../node-history.css";
 
-type Revision = { revision: number; created_at: string; published_by: string | null; restorable: boolean; config: unknown; snapshot?: { node: Record<string, unknown>; spec: { settings: unknown } } };
+type Revision = { revision: number; retry_of?: number; created_at: string; published_by: string | null; restorable: boolean; config: unknown; snapshot?: { node: Record<string, unknown>; spec: { settings: unknown } } };
 function effectiveConfiguration(item: Revision | undefined) {
   if (!item) return {};
   return item.snapshot ? { ...item.snapshot.node, config: item.snapshot.spec.settings } : { config: item.config };
@@ -74,7 +74,7 @@ export function NodeHistoryPage() {
     {error && <RequestFailure message={error} error={failure} />}
     {(conflict || missingVersion) && <VersionConflict version={node.data?.config_version} missing={missingVersion} onReload={reload} />}
     {history.loading || node.loading ? <TableSkeleton columns={4} rows={5} /> : history.error || node.error ? <EmptyState title="版本历史加载失败" description={history.error || node.error} action={<Button onClick={() => { void history.reload(); void node.reload(); }}>重新加载</Button>} /> : !history.data.length ? <EmptyState title="还没有发布记录" description="首次发布后会保存完整配置快照。" action={<Link className="button button--secondary" to={editorHref("/nodes", id)}>编辑节点</Link>} /> : <div className="revision-layout">
-      <section className="revision-history" aria-label="发布记录"><h2><History size={18} />发布记录</h2>{history.data.map((item) => <button type="button" key={item.revision} className={`revision-entry ${item.revision === selected ? "is-active" : ""}`} aria-pressed={item.revision === selected} onClick={() => { setSelected(item.revision); setError(""); }}><strong>版本 {item.revision}{item.revision === node.data?.current_revision && <span>当前发布</span>}</strong><time dateTime={item.created_at}>{formatPreciseDate(item.created_at)}</time><small>{item.restorable ? "完整配置快照" : "早期记录 · 仅可查看"}</small></button>)}</section>
+      <section className="revision-history" aria-label="发布记录"><h2><History size={18} />发布记录</h2>{history.data.map((item) => <button type="button" key={item.revision} className={`revision-entry ${item.revision === selected ? "is-active" : ""}`} aria-pressed={item.revision === selected} onClick={() => { setSelected(item.revision); setError(""); }}><strong>版本 {item.revision}{item.revision === node.data?.current_revision && <span>当前发布</span>}</strong><time dateTime={item.created_at}>{formatPreciseDate(item.created_at)}</time><small>{item.retry_of ? `重新应用版本 ${item.retry_of}` : item.restorable ? "完整配置快照" : "早期记录 · 仅可查看"}</small></button>)}</section>
       <section className="revision-content" aria-labelledby="revision-title"><div className="revision-heading"><h2 id="revision-title">版本 {selected}</h2><Button variant="primary" onClick={() => setConfirm(true)} disabled={!current?.restorable || restoring || missingVersion || conflict}><RotateCcw size={16} />恢复为草稿</Button></div>
         <p className="revision-explanation">完整快照包括协议、监听、入口及已解析的路由和出站。恢复时会将当时的路由保存在本节点配置内，并解除共享路由绑定；不会修改其他节点或立即改变当前服务。</p>
         {!current?.restorable && <p className="form-alert" role="status">此记录缺少完整依赖快照，无法保证还原当时运行状态，因此只提供查看。</p>}

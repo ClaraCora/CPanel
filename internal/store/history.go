@@ -223,7 +223,9 @@ func (s *Store) PruneHistoricalData(ctx context.Context) error {
 		query string
 		days  int
 	}{
+		{`DELETE FROM traffic_authorization_edges WHERE ended_at < now()-($1::int * interval '1 day')`, 2},
 		{`DELETE FROM user_devices WHERE last_seen_at < now() - ($1::int * interval '1 day')`, devicesDays},
+		{`DELETE FROM user_quota_cycles WHERE changed_at < now() - ($1::int * interval '1 day')`, auditDays},
 		{`DELETE FROM audit_events WHERE created_at < now() - ($1::int * interval '1 day')`, auditDays},
 		{`DELETE FROM subscription_access_events WHERE created_at < now() - ($1::int * interval '1 day')`, subscriptionAccessDays},
 	}

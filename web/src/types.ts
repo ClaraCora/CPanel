@@ -29,6 +29,15 @@ export interface FleetBatch {
   created_at: string;
   items: FleetItem[];
 }
+export interface MachineUpgradeRecord {
+  target: string;
+  status: FleetStatus;
+  updated: string;
+  error: string;
+  agent_version?: string;
+  task_id?: string;
+  previous?: boolean;
+}
 
 export interface Machine {
   config_version?: number;
@@ -41,6 +50,7 @@ export interface Machine {
   status: string;
   agent_version: string;
   latest_agent_version: string;
+  agent_ahead_of_release?: boolean;
   kernel_type: string;
   last_heartbeat_at: string | null;
   metrics: {
@@ -260,6 +270,10 @@ export interface Overview {
   machines_offline: number;
   nodes_total: number;
   nodes_published: number;
+  nodes_draft: number;
+  nodes_pending: number;
+  nodes_failed: number;
+  nodes_disabled: number;
   admins_active: number;
   users_active: number;
   friends_active: number;

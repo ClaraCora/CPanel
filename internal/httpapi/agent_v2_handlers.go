@@ -337,7 +337,7 @@ func (s *Server) handleAgentV2Heartbeat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	commands := make([]map[string]string, 0, 1)
-	command, claimed, err := s.store.ClaimMachineAgentUpgrade(r.Context(), machine.ID)
+	command, claimed, err := s.store.ClaimMachineAgentUpgrade(r.Context(), machine.ID, input.Capabilities)
 	if err != nil {
 		writeAgentV2StoreError(w, r, err)
 		return

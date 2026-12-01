@@ -1,9 +1,10 @@
+import { EntitlementImpact } from "../components/ResourceOperations";
 import { PlanBoard } from "../components/PlanBoard";
 import { useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "wouter";
 import { Copy, Edit3, Eye, EyeOff, Filter, LayoutGrid, List, KeyRound, Link2, Plus, Power, RefreshCw, Search, SquareArrowOutUpRight, Terminal, Trash2, UserPlus, UsersRound } from "lucide-react";
 import { ApiError, api } from "../api";
-import { Button, ConfirmDialog, DataFreshness, DetailDialog, EmptyState, PageHeader, RowMenu, StatusBadge, TableSkeleton, formatPreciseDate, useToast } from "../components/ui";
+import { Button, ConfirmDialog, DataFreshness, DetailDialog, EmptyState, PageHeader, Pagination, RowMenu, StatusBadge, TableSkeleton, formatPreciseDate, useToast } from "../components/ui";
 import { ResourceCategoryFilters, ResourceListFooter, ResourceListNote, ResourceListSurface, ResourceRowActions } from "../components/ResourceList";
 import { useResource } from "../hooks";
 import { editorHref, useRestoreList } from "../navigation";
@@ -11,7 +12,7 @@ import { subscriptionAvailable, resourceName, statusLabel, requestErrorMessage, 
 import { MachineCards, MachineTable } from "../components/MachineMatrix";
 import { FleetUpgrade } from "../components/FleetUpgrade";
 import "../machines.css";
-import type { Machine } from "../types";
+import type { Machine, PageResult, User } from "../types";
 import type { Resource, ResourceDefinition } from "../resourceDefinitions";
 import { creationIntent } from "../mutations";
 
@@ -21,7 +22,6 @@ const versionConflict = (reason: unknown) => reason instanceof ApiError && ["EDI
 export function ResourceListPage<T extends Resource>({ title, description, endpoint, createLabel, columns, enabledStatus = "active", disabledStatus = "disabled", installable = false, upgradeable = false, identityResettable = false, subscriptionActions = false, portalActions = false, quickAccountCreation = false, deletable = false, identifierAction, protectedItem, refreshIntervalMs = 0, list }: ResourceDefinition<T>) {
 	deletable = deletable || ["/machines", "/access-groups", "/plans", "/route-policies", "/outbounds"].includes(endpoint);
 	if (endpoint === "/route-policies") enabledStatus = "published";
-  const { data, loading, refreshing, error, refreshError, lastSuccessAt, stale, reload } = useResource<T[]>(endpoint, [], refreshIntervalMs);
   const [params, setParams] = useSearchParams();
   const categoryKey = list?.kind === "users" ? "role" : list?.kind === "routes" ? "scope" : list?.kind === "outbounds" ? "protocol" : "status";
   const detailKey = list?.kind === "machines" ? "region" : list?.kind === "users" ? "plan" : "filter";
@@ -29,6 +29,23 @@ export function ResourceListPage<T extends Resource>({ title, description, endpo
   const statusFilter = list?.categories ? params.get("status") || "all" : "all";
   const category = params.get(categoryKey) || "all";
   const detailFilter = params.get(detailKey) || "";
+  const userList = list?.kind === "users";
+  const condition = userList ? params.get("condition") || "" : "";
+  const page = Math.max(1, Number.parseInt(params.get("page") ?? "", 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(params.get("page_size") ?? "", 10) || 50));
+  const userQuery = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (query.trim()) userQuery.set("q", query.trim());
+  if (category !== "all") userQuery.set("role", category);
+  if (statusFilter !== "all") userQuery.set("status", statusFilter);
+  if (detailFilter) userQuery.set("plan", detailFilter);
+  if (condition) userQuery.set("condition", condition);
+  const { data: response, loading, refreshing, error, refreshError, lastSuccessAt, stale, reload } =
+    useResource<T[] | (PageResult<T> & { role_counts: Record<string, number> })>(userList ? endpoint + "?" + userQuery : endpoint, [], refreshIntervalMs);
+  const userPage = Array.isArray(response) ? null : response;
+  const data = Array.isArray(response) ? response : response.items;
+  function setPage(nextPage: number) {
+    setParams((current) => { const next = new URLSearchParams(current); next.set("page", String(nextPage)); return next; }, { replace: true });
+  }
   function updateFilters(values: Record<string, string>) {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -65,19 +82,24 @@ export function ResourceListPage<T extends Resource>({ title, description, endpo
   const [quickCreating, setQuickCreating] = useState<"user" | "friend" | "">("");
   const [mutationNotice, setMutationNotice] = useState("");
   const toast = useToast();
-  const statusOptions = useMemo(() => Array.from(new Set(data.map((item) => item.status).filter(Boolean))), [data]);
+  const statusOptions = useMemo(() => userPage ? ["active", "paused", "expired"] : Array.from(new Set(data.map((item) => item.status).filter(Boolean))), [data, userPage]);
   const categories = list?.categories ?? statusOptions.map((status) => ({ value: status, label: statusLabel(status), matches: (item: T) => item.status === status }));
-  const detailOptions = list?.filter ? Array.from(new Set(data.map(list.filter.value).filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN")) : [];
+  const detailOptions = list?.filter?.options ?? (list?.filter ? Array.from(new Set(data.map(list.filter.value).filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-CN")) : []);
   const searchNeedle = query.trim().toLowerCase();
   const searchText = list?.searchText ?? JSON.stringify;
   const searchableItems = useMemo(() => data.map((item) => ({ item, text: searchText(item).toLowerCase() })), [data, searchText]);
-  const filtered = useMemo(() => searchableItems.filter(({ item, text }) => {
+  const filtered = useMemo(() => userPage ? data : searchableItems.filter(({ item, text }) => {
     const matchesQuery = !searchNeedle || text.includes(searchNeedle);
     const matchesStatus = statusFilter === "all" || item.status === statusFilter;
     const matchesCategory = !list || category === "all" || (list.categories ? list.categories.find((option) => option.value === category)?.matches(item) : item.status === category);
     const matchesDetail = !list?.filter || !detailFilter || list.filter.value(item) === detailFilter;
-    return matchesQuery && matchesStatus && matchesCategory && matchesDetail;
-  }).map(({ item }) => item), [searchableItems, searchNeedle, statusFilter, category, detailFilter, list]);
+    const account = item as unknown as User;
+    const expiry = account.expires_at ? Date.parse(account.expires_at) - Date.now() : 0;
+    const matchesCondition = !condition || (condition === "expiring" ? expiry > 0 && expiry <= 7 * 86400000 : account.traffic_limit_bytes > 0 && account.traffic_used_bytes >= account.traffic_limit_bytes);
+    return matchesQuery && matchesStatus && matchesCategory && matchesDetail && matchesCondition;
+  }).map(({ item }) => item), [userPage, data, searchableItems, searchNeedle, statusFilter, category, detailFilter, condition, list]);
+  const listTotal = userPage?.role_counts.all ?? data.length;
+  const filteredTotal = userPage?.total ?? filtered.length;
   const base = endpoint === "/route-policies" ? "/routes" : endpoint;
   const [, navigate] = useLocation();
   useRestoreList(!loading && !error);
@@ -263,13 +285,14 @@ export function ResourceListPage<T extends Resource>({ title, description, endpo
     {mutationNotice && <div className="form-alert" role="alert">{mutationNotice}</div>}
     {!loading && !error && data.some((item) => !hasConfigVersion(item)) && <div className="form-alert" role="alert">部分资源缺少有效配置版本，暂时无法停用或删除。<Button disabled={Boolean(changingStatus) || deleting} onClick={() => void reload()}>重新加载列表</Button></div>}
     <ResourceListSurface enabled={Boolean(list)}>
-    {list && <ResourceCategoryFilters label={`${title}分类筛选`} countsReady={!loading && !error} value={category} options={[{ value: "all", label: "全部", count: data.length }, ...categories.map((option) => ({ value: option.value, label: option.label, count: data.filter(option.matches).length }))]} onChange={setCategory} />}
-    <div className="toolbar"><label className="search-box"><Search size={16} aria-hidden="true" /><span className="sr-only">搜索{title}</span><input name="resource-search" autoComplete="off" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={list?.searchPlaceholder ?? `搜索${title}…`} /></label>{statusOptions.length > 1 && (!list || list.categories) && <div className="toolbar__filters"><Filter size={15} aria-hidden="true" /><label className="sr-only" htmlFor={`${endpoint.slice(1)}-status-filter`}>按状态筛选{title}</label><select id={`${endpoint.slice(1)}-status-filter`} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">全部状态</option>{statusOptions.map((status) => <option value={status} key={status}>{statusLabel(status)}</option>)}</select></div>}{list?.filter && <label className="toolbar__filters"><span className="sr-only">{list.filter.label}</span><select value={detailFilter} onChange={(event) => setDetailFilter(event.target.value)}><option value="">{list.filter.allLabel}</option>{detailOptions.map((option) => <option value={option} key={option}>{option}</option>)}</select></label>}{refreshIntervalMs > 0 && <DataFreshness lastSuccessAt={lastSuccessAt} stale={stale} refreshing={refreshing} error={refreshError} />}{machines && <div className="machine-view-tools"><div className="view-switch" role="group" aria-label="服务器显示方式"><button type="button" aria-pressed={view === "cards"} aria-label="指标对照视图" title="指标对照视图" onClick={() => updateFilters({ view: "" })}><LayoutGrid size={16} /></button><button type="button" aria-pressed={view === "table"} aria-label="表格视图" onClick={() => updateFilters({ view: "table" })}><List size={16} /></button></div><button type="button" className="button button--ghost" aria-pressed={hideAddress} onClick={() => updateFilters({ hide_address: hideAddress ? "" : "1" })}>{hideAddress ? <EyeOff size={16} /> : <Eye size={16} />}{hideAddress ? "显示地址" : "隐藏地址"}</button></div>}<span className="toolbar__count" role="status">{!loading && !error && <>{filtered.length}{filtered.length !== data.length ? ` / ${data.length}` : ""} 条记录</>}</span></div>
+    {list && <ResourceCategoryFilters label={`${title}分类筛选`} countsReady={!loading && !error} value={category} options={[{ value: "all", label: "全部", count: listTotal }, ...categories.map((option) => ({ value: option.value, label: option.label, count: userPage?.role_counts[option.value] ?? data.filter(option.matches).length }))]} onChange={setCategory} />}
+    <div className="toolbar"><label className="search-box"><Search size={16} aria-hidden="true" /><span className="sr-only">搜索{title}</span><input name="resource-search" autoComplete="off" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={list?.searchPlaceholder ?? `搜索${title}…`} /></label>{statusOptions.length > 1 && (!list || list.categories) && <div className="toolbar__filters"><Filter size={15} aria-hidden="true" /><label className="sr-only" htmlFor={`${endpoint.slice(1)}-status-filter`}>按状态筛选{title}</label><select id={`${endpoint.slice(1)}-status-filter`} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">全部状态</option>{statusOptions.map((status) => <option value={status} key={status}>{statusLabel(status)}</option>)}</select></div>}{list?.filter && <label className="toolbar__filters"><span className="sr-only">{list.filter.label}</span><select value={detailFilter} onChange={(event) => setDetailFilter(event.target.value)}><option value="">{list.filter.allLabel}</option>{detailOptions.map((option) => <option value={option} key={option}>{option}</option>)}</select></label>}{userList && <label className="toolbar__filters"><span className="sr-only">按到期或额度筛选{title}</span><select value={condition} onChange={(event) => updateFilters({condition: event.target.value})}><option value="">全部使用情况</option><option value="expiring">7 天内到期</option><option value="exhausted">流量已用尽</option></select></label>}{refreshIntervalMs > 0 && <DataFreshness lastSuccessAt={lastSuccessAt} stale={stale} refreshing={refreshing} error={refreshError} />}{machines && <div className="machine-view-tools"><div className="view-switch" role="group" aria-label="服务器显示方式"><button type="button" aria-pressed={view === "cards"} aria-label="指标对照视图" title="指标对照视图" onClick={() => updateFilters({ view: "" })}><LayoutGrid size={16} /></button><button type="button" aria-pressed={view === "table"} aria-label="表格视图" onClick={() => updateFilters({ view: "table" })}><List size={16} /></button></div><button type="button" className="button button--ghost" aria-pressed={hideAddress} onClick={() => updateFilters({ hide_address: hideAddress ? "" : "1" })}>{hideAddress ? <EyeOff size={16} /> : <Eye size={16} />}{hideAddress ? "显示地址" : "隐藏地址"}</button></div>}<span className="toolbar__count" role="status">{!loading && !error && <>{filteredTotal}{filteredTotal !== listTotal ? ` / ${listTotal}` : ""} 条记录</>}</span></div>
     <div className="table-surface">
-      {loading ? <TableSkeleton columns={columns.length + 2} /> : error ? <EmptyState title={`${title}加载失败`} description={error} action={<Button onClick={() => void reload()}>重新加载</Button>} /> : filtered.length === 0 ? <EmptyState title={data.length ? "没有符合搜索条件的记录" : `还没有${title}`} description={data.length ? "更换搜索词或调整筛选条件后重试。" : `创建第一条${title}记录开始管理。`} action={data.length && list ? <Button onClick={() => { updateFilters({ q: "", status: "", [categoryKey]: "", [detailKey]: "" }); }}>清除筛选</Button> : !data.length && <Button variant="primary" onClick={showCreate}><Plus size={16} />{createLabel}</Button>} /> : machines ? <MachineView machines={filtered as unknown as Machine[]} hideAddress={hideAddress} onEdit={(m) => showEdit(m as unknown as T)} actions={(m) => renderActions(m as unknown as T)} /> : (
+      {loading ? <TableSkeleton columns={columns.length + 2} /> : error ? <EmptyState title={`${title}加载失败`} description={error} action={<Button onClick={() => void reload()}>重新加载</Button>} /> : filtered.length === 0 ? <EmptyState title={listTotal ? "没有符合搜索条件的记录" : `还没有${title}`} description={listTotal ? "更换搜索词或调整筛选条件后重试。" : `创建第一条${title}记录开始管理。`} action={listTotal && list ? <Button onClick={() => { updateFilters({ q: "", status: "", [categoryKey]: "", [detailKey]: "", condition: "" }); }}>清除筛选</Button> : !listTotal && <Button variant="primary" onClick={showCreate}><Plus size={16} />{createLabel}</Button>} /> : machines ? <MachineView machines={filtered as unknown as Machine[]} hideAddress={hideAddress} onEdit={(m) => showEdit(m as unknown as T)} actions={(m) => renderActions(m as unknown as T)} /> : (
         list?.kind === "plans" ? <PlanBoard items={filtered} columns={columns}>{renderTable()}</PlanBoard> : renderTable()
       )}
     </div>
+    {userPage && !loading && !error && <Pagination page={page} pageSize={pageSize} total={userPage.total} hasMore={userPage.has_more} onPageChange={setPage} />}
     {list && list.kind !== "users" && !loading && !error && <ResourceListFooter visible={filtered.length} total={data.length} />}
     </ResourceListSurface>
     {list && <ResourceListNote>{list.note}</ResourceListNote>}
@@ -277,7 +300,7 @@ export function ResourceListPage<T extends Resource>({ title, description, endpo
       <aside><h3>目标服务器</h3><strong>{install.name}</strong><dl><dt>执行身份</dt><dd>root</dd><dt>登记次数</dt><dd>一次</dd><dt>有效期</dt><dd>{install.expires_at ? formatPreciseDate(install.expires_at) : "30 分钟"}</dd></dl></aside>
       <section><label htmlFor="machine-install-command">在目标服务器执行</label><textarea id="machine-install-command" className="code-editor" readOnly rows={8} value={install.command} /><footer><Button variant="primary" onClick={() => void writeClipboard(install.command).then(() => toast("安装命令已复制")).catch(() => toast("复制失败，请手动选择命令", "error"))}><Copy size={16} />复制命令</Button></footer></section>
     </div>}</DetailDialog>
-    <ConfirmDialog open={Boolean(statusTarget)} title={statusTarget?.status === disabledStatus ? "恢复这个资源？" : "停用这个资源？"} description="此操作会影响资源的可用状态，相关限制由服务端检查。" confirmLabel={statusTarget?.status === disabledStatus ? "确认恢复" : "确认停用"} loading={Boolean(changingStatus)} onClose={() => setStatusTarget(null)} onConfirm={() => { if (statusTarget) void toggleStatus(statusTarget); }} />
+    <ConfirmDialog open={Boolean(statusTarget)} title={statusTarget?.status === disabledStatus ? "恢复这个资源？" : "停用这个资源？"} description={endpoint === "/plans" ? "停用后停止新的套餐分配，已有账号继续使用原套餐。" : endpoint === "/access-groups" ? "权限组状态会影响关联账号对下列已发布节点的访问。" : "此操作会影响资源的可用状态，相关限制由服务端检查。"} confirmLabel={statusTarget?.status === disabledStatus ? "确认恢复" : "确认停用"} loading={Boolean(changingStatus)} onClose={() => setStatusTarget(null)} onConfirm={() => { if (statusTarget) void toggleStatus(statusTarget); }}>{statusTarget && ["/plans", "/access-groups"].includes(endpoint) && <EntitlementImpact key={statusTarget.id} endpoint={endpoint} id={statusTarget.id} />}</ConfirmDialog>
     <ConfirmDialog open={Boolean(deleteTarget)} title={`删除${subscriptionActions ? "这个账号" : `这条${title}记录`}？`} description={deleteTarget ? subscriptionActions ? `“${resourceName(deleteTarget)}”将从订阅账号列表中移除，现有订阅链接会立即失效。流量与审计历史仍会保留。` : `“${resourceName(deleteTarget)}”将从${title}列表中移除。存在关联资源时系统会阻止删除，审计历史仍会保留。` : ""} confirmLabel="确认删除" loading={deleting} onClose={() => setDeleteTarget(null)} onConfirm={() => void deleteResource()} />
     <ConfirmDialog open={Boolean(upgradeTarget)} title="升级 Agent" description={upgradeTarget ? `将在 ${resourceName(upgradeTarget)} 的下一次心跳中领取升级任务，并从 GitHub 更新至 ${latestAgentVersion(upgradeTarget)}。当前 Agent 会在独立任务中重启。` : ""} confirmLabel="下发升级任务" confirmVariant="primary" loading={upgrading} onClose={() => { if (!upgrading) setUpgradeTarget(null); }} onConfirm={() => void requestUpgrade()} />
     <ConfirmDialog open={Boolean(identityResetTarget)} title="重置 Agent 身份？" description={identityResetTarget ? `将清除 ${resourceName(identityResetTarget)} 当前绑定的 Agent 公钥和在线状态。仅在服务器重装系统或 Agent 身份文件丢失后使用；随后需要重新生成并执行一键安装命令。` : ""} confirmLabel="确认重置" loading={resettingIdentity} onClose={() => { if (!resettingIdentity) setIdentityResetTarget(null); }} onConfirm={() => void resetAgentIdentity()} />

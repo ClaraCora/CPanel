@@ -69,6 +69,7 @@ func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request) {
 	latestVersion := s.agentReleaseVersion(r)
 	for index := range items {
 		items[index].LatestAgentVersion = latestVersion
+		items[index].AgentAheadOfRelease = store.InstalledAgentIsNewer(items[index].AgentVersion, latestVersion)
 	}
 	writeData(w, r, http.StatusOK, items)
 }
@@ -428,6 +429,31 @@ func (s *Server) handlePublishNode(w http.ResponseWriter, r *http.Request) {
 	writeData(w, r, http.StatusOK, item)
 }
 
+func (s *Server) handleRetryNodeApplication(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
+		writeError(w, r, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "请提供本次重试的操作标识", nil)
+		return
+	}
+	var input struct {
+		Revision int `json:"revision"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if input.Revision < 1 {
+		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "请选择失败的应用版本", map[string]string{"revision": "invalid"})
+		return
+	}
+	admin := currentAdmin(r)
+	item, err := s.store.RetryNodeApplication(r.Context(), chi.URLParam(r, "id"), admin.ID, input.Revision)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	_ = s.store.WriteAudit(r.Context(), admin.ID, "node.retry_apply", "node", item.ID, map[string]int{"revision": item.CurrentRevision, "retry_of": input.Revision}, clientIP(r), requestID(r))
+	writeData(w, r, http.StatusOK, item)
+}
+
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	s.handleArchiveResource(w, r, "node", s.store.ArchiveNode)
 }
@@ -560,7 +586,32 @@ func (s *Server) handleDeletePlan(w http.ResponseWriter, r *http.Request) {
 	s.handleArchiveResource(w, r, "plan", s.store.ArchivePlan)
 }
 
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	item, err := s.store.GetUser(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	writeData(w, r, http.StatusOK, item)
+}
+
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	query := parseListQuery(r, "", nil)
+	params := r.URL.Query()
+	if query.Paginated || params.Has("role") || params.Has("status") || params.Has("plan") || params.Has("condition") {
+		filter := store.UserListFilter{Query: query.Query, Role: params.Get("role"), Status: params.Get("status"), Plan: params.Get("plan"), Condition: params.Get("condition")}
+		if !validOneOf(&filter.Role, "", "user", "friend", "admin") || !validOneOf(&filter.Status, "", "active", "paused", "expired") || !validOneOf(&filter.Condition, "", "expiring", "exhausted") {
+			writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "账号筛选条件无效", nil)
+			return
+		}
+		result, err := s.store.ListUsersPage(r.Context(), filter, query.Page, query.PageSize)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+		writeData(w, r, http.StatusOK, result)
+		return
+	}
 	items, err := s.store.ListUsers(r.Context())
 	if err != nil {
 		writeStoreError(w, r, err)

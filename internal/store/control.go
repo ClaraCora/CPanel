@@ -499,7 +499,7 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 		switch {
 		case sameAgentVersion(version, target):
 			verified = "succeeded"
-		case installedAgentIsNewer(version, target):
+		case InstalledAgentIsNewer(version, target):
 			verified = "failed"
 			message = newerAgentMessage
 		}
@@ -507,8 +507,8 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 			_, err = tx.Exec(ctx, `UPDATE machines SET agent_upgrade_status=$3,
 				agent_upgrade_completed_at=CASE WHEN $3='succeeded' THEN now() ELSE NULL END,
 				agent_upgrade_failed_at=CASE WHEN $3='failed' THEN now() ELSE NULL END,agent_upgrade_error=$4
-				WHERE id=$1 AND agent_upgrade_task_id=$2 AND EXISTS (
-					SELECT 1 FROM agent_upgrade_batch_items WHERE task_id=$2 AND status IN ('queued','dispatched','acknowledged','timed_out'))`, machine.ID, taskID, verified, message)
+				WHERE id=$1 AND agent_upgrade_task_id=$2 AND (agent_upgrade_status='queued' OR $3='failed' OR EXISTS (
+					SELECT 1 FROM agent_upgrade_batch_items WHERE task_id=$2 AND status IN ('queued','dispatched','acknowledged','timed_out')))`, machine.ID, taskID, verified, message)
 			if err != nil {
 				return err
 			}
@@ -523,13 +523,29 @@ func (s *Store) RecordMachineHeartbeat(ctx context.Context, machine domain.Agent
 	return tx.Commit(ctx)
 }
 
-func (s *Store) ClaimMachineAgentUpgrade(ctx context.Context, machineID string) (domain.AgentCommand, bool, error) {
+func (s *Store) ClaimMachineAgentUpgrade(ctx context.Context, machineID string, capabilities ...json.RawMessage) (domain.AgentCommand, bool, error) {
+	var advertised struct {
+		Redelivery bool   `json:"upgrade_redelivery"`
+		Pending    string `json:"pending_upgrade_task"`
+	}
+	supportsReplay := len(capabilities) == 1 && json.Unmarshal(capabilities[0], &advertised) == nil && advertised.Redelivery
+	canReplay := supportsReplay && advertised.Pending == ""
+	busy := supportsReplay && advertised.Pending != ""
 	var command domain.AgentCommand
-	err := s.pool.QueryRow(ctx, `UPDATE machines SET agent_upgrade_dispatched_at=now(),
+	err := s.pool.QueryRow(ctx, `UPDATE machines SET
+		agent_upgrade_dispatched_at=COALESCE(agent_upgrade_dispatched_at,now()),
+		agent_upgrade_last_delivery_at=now(),agent_upgrade_deliveries=CASE
+			WHEN $2 AND capabilities @> '{"upgrade_redelivery":true}'::jsonb THEN agent_upgrade_deliveries+1 ELSE 0 END,
 		agent_upgrade_status='dispatched',updated_at=now()
-		WHERE id=$1 AND agent_upgrade_task_id IS NOT NULL AND agent_upgrade_dispatched_at IS NULL
-			AND agent_upgrade_status IN ('queued','') AND status NOT IN ('disabled','archived')
-		RETURNING agent_upgrade_task_id,COALESCE(agent_upgrade_target_version,'')`, machineID).Scan(&command.ID, &command.TargetVersion)
+		WHERE id=$1 AND agent_upgrade_task_id IS NOT NULL AND status NOT IN ('disabled','archived')
+		  AND ((NOT $3 AND agent_upgrade_dispatched_at IS NULL AND agent_upgrade_status IN ('queued',''))
+		    OR ($2 AND agent_upgrade_status='dispatched' AND agent_upgrade_acknowledged_at IS NULL
+		        AND capabilities @> '{"upgrade_redelivery":true}'::jsonb
+		        AND COALESCE(capabilities->>'pending_upgrade_task','')=''
+		        AND agent_upgrade_deliveries BETWEEN 1 AND 2
+		        AND agent_upgrade_last_delivery_at < now()-agent_upgrade_deliveries*interval '30 seconds'
+		        AND agent_upgrade_dispatched_at >= now()-interval '15 minutes'))
+		RETURNING agent_upgrade_task_id,COALESCE(agent_upgrade_target_version,'')`, machineID, canReplay, busy).Scan(&command.ID, &command.TargetVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.AgentCommand{}, false, nil
 	}
@@ -682,7 +698,7 @@ func (s *Store) RecordTelemetryEvents(ctx context.Context, machineID, idempotenc
 	}
 	defer tx.Rollback(ctx)
 	var created bool
-	if err := tx.QueryRow(ctx, `SELECT claim_telemetry_batch($1,$2)`, machineID, idempotencyKey).Scan(&created); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT claim_telemetry_batch($1,$2) FROM set_config('cpanel.quota_source','telemetry',true)`, machineID, idempotencyKey).Scan(&created); err != nil {
 		return false, err
 	}
 	if !created {
@@ -891,6 +907,10 @@ func telemetryDay(sampledAt time.Time, location *time.Location) string {
 }
 
 func recordNodeTelemetry(ctx context.Context, tx pgx.Tx, machineID string, event TelemetryEvent, trafficLocation *time.Location) error {
+	return recordNodeTelemetryAt(ctx, tx, machineID, event, trafficLocation, time.Now().UTC())
+}
+
+func recordNodeTelemetryAt(ctx context.Context, tx pgx.Tx, machineID string, event TelemetryEvent, trafficLocation *time.Location, receivedAt time.Time) error {
 	if event.NodeID <= 0 {
 		return fmt.Errorf("node telemetry node_id is required")
 	}
@@ -898,22 +918,33 @@ func recordNodeTelemetry(ctx context.Context, tx pgx.Tx, machineID string, event
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		return fmt.Errorf("decode node telemetry: %w", err)
 	}
-	sampledAt := boundedTelemetryTime(event.OccurredAt, time.Now().UTC())
+	sampledAt := boundedTelemetryTime(event.OccurredAt, receivedAt)
 	var nodeID string
 	err := tx.QueryRow(ctx, `
 		UPDATE nodes SET last_report_at=GREATEST(COALESCE(LEAST(last_report_at,now()),'epoch'::timestamptz),LEAST($3,now())),updated_at=now()
 		WHERE machine_id=$1 AND agent_id=$2 AND status='published'
 		RETURNING id`, machineID, event.NodeID, sampledAt).Scan(&nodeID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// A historical machine may submit its final counters after the node was
+		// moved or archived. Never let that report update current node presence.
+		err = tx.QueryRow(ctx, `SELECT n.id FROM nodes n WHERE n.agent_id=$1 AND EXISTS (
+			SELECT 1 FROM traffic_authorization_edges e WHERE e.kind='node_machine'
+			AND e.source_id=n.id AND e.target_id=$2 AND e.started_at<=$3 AND e.ended_at>$3)`, event.NodeID, machineID, sampledAt).Scan(&nodeID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	case err != nil:
 		return err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO node_metrics(node_id,sampled_at,metrics) VALUES($1,LEAST($2,now()),$3)
-		ON CONFLICT(node_id) DO UPDATE SET sampled_at=LEAST(EXCLUDED.sampled_at,now()),metrics=EXCLUDED.metrics
-		WHERE LEAST(EXCLUDED.sampled_at,now()) >= LEAST(node_metrics.sampled_at,now())`, nodeID, sampledAt, event.Data); err != nil {
-		return err
+	default:
+		if _, err := tx.Exec(ctx, `INSERT INTO node_metrics(node_id,sampled_at,metrics) VALUES($1,LEAST($2,now()),$3)
+			ON CONFLICT(node_id) DO UPDATE SET sampled_at=LEAST(EXCLUDED.sampled_at,now()),metrics=EXCLUDED.metrics
+			WHERE LEAST(EXCLUDED.sampled_at,now()) >= LEAST(node_metrics.sampled_at,now())`, nodeID, sampledAt, event.Data); err != nil {
+			return err
+		}
 	}
 	for userAgentID, traffic := range data.Traffic {
 		userID, err := strconv.ParseInt(userAgentID, 10, 64)
@@ -923,7 +954,7 @@ func recordNodeTelemetry(ctx context.Context, tx pgx.Tx, machineID string, event
 		if traffic[0] > math.MaxInt64-traffic[1] || traffic[0] > maxTelemetryTrafficDelta || traffic[1] > maxTelemetryTrafficDelta {
 			return ErrTelemetryOverflow
 		}
-		if err := recordUserTraffic(ctx, tx, nodeID, machineID, userID, sampledAt, trafficLocation, traffic); err != nil {
+		if err := recordUserTraffic(ctx, tx, nodeID, machineID, userID, sampledAt, receivedAt, trafficLocation, traffic); err != nil {
 			return err
 		}
 	}

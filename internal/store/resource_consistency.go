@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -273,69 +274,94 @@ func validateRouteTargetsAgainstOutbounds(ctx context.Context, q resourceQuerier
 	return nil
 }
 
-func (s *Store) routePolicyReferenceKernelsTx(ctx context.Context, tx pgx.Tx, policyID string) (map[string]struct{}, error) {
-	rows, err := tx.Query(ctx, `SELECT n.kernel_type FROM nodes n
-		WHERE n.status <> 'archived' AND $1 IN (n.route_policy_id,n.admin_route_policy_id,n.member_route_policy_id)
-		FOR SHARE`, policyID)
+type policyBinding struct {
+	id, name, slot, kernel string
+	draft                  bool
+}
+
+// Reading stored drafts and live bindings together is safe under the resource
+// consistency lock used by policy, node and outbound mutations.
+func policyBindingsTx(ctx context.Context, tx pgx.Tx, id string) ([]policyBinding, error) {
+	rows, err := tx.Query(ctx, `SELECT n.id,COALESCE(NULLIF(b.name,''),n.name),b.slot,COALESCE(NULLIF(b.kernel,''),n.kernel_type),b.draft FROM nodes n
+ LEFT JOIN node_drafts d ON d.node_id=n.id
+ CROSS JOIN LATERAL (VALUES
+   (n.route_policy_id,'default',n.kernel_type,n.name,false),
+   (n.admin_route_policy_id,'admin',n.kernel_type,n.name,false),
+   (n.member_route_policy_id,'member',n.kernel_type,n.name,false),
+   (d.document->>'route_policy_id','default',d.document->>'kernel_type',d.document->>'name',true),
+   (d.document->>'admin_route_policy_id','admin',d.document->>'kernel_type',d.document->>'name',true),
+   (d.document->>'member_route_policy_id','member',d.document->>'kernel_type',d.document->>'name',true)
+ ) b(policy,slot,kernel,name,draft)
+ WHERE n.status<>'archived' AND b.policy=$1 ORDER BY n.id,b.draft,b.slot`, id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	kernels := make(map[string]struct{})
-	for rows.Next() {
-		var kernel string
-		if err := rows.Scan(&kernel); err != nil {
-			return nil, err
-		}
-		kernels[strings.ToLower(strings.TrimSpace(kernel))] = struct{}{}
-	}
-	return kernels, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (policyBinding, error) {
+		var b policyBinding
+		err := row.Scan(&b.id, &b.name, &b.slot, &b.kernel, &b.draft)
+		return b, err
+	})
 }
 
-func kernelsSlice(values map[string]struct{}) []string {
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
+type PolicyBindingError struct {
+	Cause error
+	Nodes []string
+}
+
+func (e *PolicyBindingError) Error() string { return e.Cause.Error() }
+func (e *PolicyBindingError) Unwrap() error { return e.Cause }
+
+func withPolicyBindings(err error, bindings []policyBinding) error {
+	if err == nil || len(bindings) == 0 {
+		return err
 	}
-	sort.Strings(result)
-	return result
+	var names []string
+	for _, b := range bindings {
+		name := b.name
+		if name == "" {
+			name = b.id
+		}
+		if b.draft {
+			name += "（草稿）"
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+		if len(names) == 5 {
+			break
+		}
+	}
+	return &PolicyBindingError{Cause: err, Nodes: names}
+}
+
+func bindingKernels(bindings []policyBinding) []string {
+	var kernels []string
+	for _, b := range bindings {
+		if !slices.Contains(kernels, b.kernel) {
+			kernels = append(kernels, b.kernel)
+		}
+	}
+	return kernels
 }
 
 func (s *Store) validateRoutePolicyMutationTx(ctx context.Context, tx pgx.Tx, policyID, resultingStatus, resultingScope, defaultOutboundTag string, rules []domain.RoutePolicyRule) error {
-	kernels, err := s.routePolicyReferenceKernelsTx(ctx, tx, policyID)
+	bindings, err := policyBindingsTx(ctx, tx, policyID)
 	if err != nil {
 		return err
 	}
-	// Lock only the base node rows. An unqualified FOR SHARE also propagates
-	// into refs, where PostgreSQL cannot lock the UNION ALL result.
-	rows, err := tx.Query(ctx, `SELECT refs.slot FROM (
-		SELECT n.id,'default' AS slot FROM nodes n WHERE n.status <> 'archived' AND n.route_policy_id=$1
-		UNION ALL SELECT n.id,'admin' FROM nodes n WHERE n.status <> 'archived' AND n.admin_route_policy_id=$1
-		UNION ALL SELECT n.id,'member' FROM nodes n WHERE n.status <> 'archived' AND n.member_route_policy_id=$1
-	) refs JOIN nodes locked ON locked.id=refs.id FOR SHARE OF locked`, policyID)
-	if err != nil {
-		return err
+	if len(bindings) > 0 && resultingStatus != "published" {
+		return withPolicyBindings(ErrRoutePolicyInUse, bindings)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var slot string
-		if err := rows.Scan(&slot); err != nil {
-			return err
+	for _, b := range bindings {
+		if normalizeRoutePolicyScope(resultingScope) != b.slot {
+			return withPolicyBindings(ErrRoutePolicyScopeMismatch, []policyBinding{b})
 		}
-		if normalizeRoutePolicyScope(resultingScope) != normalizePolicySlot(slot) {
-			return ErrRoutePolicyScopeMismatch
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(kernels) > 0 && resultingStatus != "published" {
-		return ErrRoutePolicyInUse
 	}
 	if resultingStatus != "published" {
 		return nil
 	}
-	return validateRouteTargetsAgainstOutbounds(ctx, tx, rules, defaultOutboundTag, kernelsSlice(kernels))
+	err = validateRouteTargetsAgainstOutbounds(ctx, tx, rules, defaultOutboundTag, bindingKernels(bindings))
+	return withPolicyBindings(err, bindings)
 }
 
 func validateRouteTargetsAgainstOutboundsMap(rules []domain.RoutePolicyRule, defaultOutboundTag string, kernels []string, outbounds map[string]outboundReference) error {
@@ -347,15 +373,7 @@ func validateRouteTargetsAgainstOutboundsMap(rules []domain.RoutePolicyRule, def
 	return nil
 }
 
-func (s *Store) validateAllPublishedPoliciesForOutboundTx(ctx context.Context, tx pgx.Tx, replaced outboundReference, previousTag string) error {
-	outbounds, err := loadOutboundReferences(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if previousTag != "" && !strings.EqualFold(previousTag, replaced.Tag) {
-		delete(outbounds, strings.ToLower(strings.TrimSpace(previousTag)))
-	}
-	outbounds[replaced.Tag] = replaced
+func validateDependentPolicyTargetsTx(ctx context.Context, tx pgx.Tx, outbounds map[string]outboundReference, oldTag, newTag string) error {
 	rows, err := tx.Query(ctx, `SELECT id,COALESCE(default_outbound_tag,''),
 		COALESCE((SELECT rr.rules FROM route_policy_revisions rr
 			WHERE rr.route_policy_id=r.id ORDER BY rr.revision DESC LIMIT 1),'[]'::jsonb)
@@ -363,6 +381,7 @@ func (s *Store) validateAllPublishedPoliciesForOutboundTx(ctx context.Context, t
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	type policySnapshot struct {
 		id, defaultTag string
 		rules          []domain.RoutePolicyRule
@@ -378,6 +397,23 @@ func (s *Store) validateAllPublishedPoliciesForOutboundTx(ctx context.Context, t
 		if err := json.Unmarshal(rawRules, &rules); err != nil {
 			return err
 		}
+		affected := false
+		for target := range routePolicyTargets(rules, defaultTag) {
+			seen := make(map[string]bool)
+			for tag := target; tag != "" && !seen[tag]; tag = outbounds[tag].ProxyTag {
+				if tag == oldTag || tag == newTag {
+					affected = true
+					break
+				}
+				seen[tag] = true
+			}
+			if affected {
+				break
+			}
+		}
+		if !affected {
+			continue
+		}
 		policies = append(policies, policySnapshot{id: policyID, defaultTag: defaultTag, rules: rules})
 	}
 	if err := rows.Err(); err != nil {
@@ -386,12 +422,12 @@ func (s *Store) validateAllPublishedPoliciesForOutboundTx(ctx context.Context, t
 	}
 	rows.Close()
 	for _, policy := range policies {
-		kernels, err := s.routePolicyReferenceKernelsTx(ctx, tx, policy.id)
+		bindings, err := policyBindingsTx(ctx, tx, policy.id)
 		if err != nil {
 			return err
 		}
-		if err := validateRouteTargetsAgainstOutboundsMap(policy.rules, policy.defaultTag, kernelsSlice(kernels), outbounds); err != nil {
-			return err
+		if err := validateRouteTargetsAgainstOutboundsMap(policy.rules, policy.defaultTag, bindingKernels(bindings), outbounds); err != nil {
+			return withPolicyBindings(err, bindings)
 		}
 	}
 	return nil
@@ -409,32 +445,40 @@ func (s *Store) validateOutboundMutationTx(ctx context.Context, tx pgx.Tx, repla
 		return err
 	}
 	previousTag = strings.ToLower(strings.TrimSpace(previousTag))
-	for tag, item := range outbounds {
-		if tag != replaced.Tag && (item.ProxyTag == replaced.Tag || (previousTag != "" && item.ProxyTag == previousTag)) {
-			return ErrOutboundInUse
-		}
-	}
 	if previousTag != "" && previousTag != replaced.Tag {
 		delete(outbounds, previousTag)
 	}
 	outbounds[replaced.Tag] = replaced
+	for _, child := range outbounds {
+		if child.Tag == replaced.Tag || child.ProxyTag != previousTag {
+			continue
+		}
+		if replaced.Tag != previousTag || replaced.Status != "active" {
+			return ErrOutboundInUse
+		}
+		if child.Status == "active" {
+			if err := validateOutboundChain(child.Tag, outbounds, child.KernelSupport, map[string]bool{}); err != nil {
+				return errors.Join(ErrOutboundInUse, err)
+			}
+		}
+	}
 	if replaced.Status == "active" {
 		if err := validateOutboundChain(replaced.Tag, outbounds, nil, map[string]bool{}); err != nil {
 			return err
 		}
 	}
-	return s.validateAllPublishedPoliciesForOutboundTx(ctx, tx, replaced, previousTag)
+	return validateDependentPolicyTargetsTx(ctx, tx, outbounds, previousTag, replaced.Tag)
 }
 
 func (s *Store) outboundTagReferencedTx(ctx context.Context, tx pgx.Tx, tag string) (bool, error) {
 	var referenced bool
 	err := tx.QueryRow(ctx, `SELECT
-		EXISTS(SELECT 1 FROM outbounds o WHERE lower(o.proxy_tag)=lower($1))
+		EXISTS(SELECT 1 FROM outbounds o WHERE o.status<>'archived' AND lower(o.proxy_tag)=lower($1))
 		OR EXISTS(SELECT 1 FROM route_policies r WHERE r.status='published' AND lower(r.default_outbound_tag)=lower($1))
 		OR EXISTS(SELECT 1 FROM route_policies r
 			CROSS JOIN LATERAL (SELECT rr.rules FROM route_policy_revisions rr
 				WHERE rr.route_policy_id=r.id ORDER BY rr.revision DESC LIMIT 1) latest
-			WHERE r.status='published' AND EXISTS(SELECT 1 FROM jsonb_array_elements(latest.rules) rule
+			WHERE r.status='published' AND EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(latest.rules)='array' THEN latest.rules ELSE '[]'::jsonb END) rule
 				WHERE COALESCE((rule->>'disabled')::boolean,false)=false
 				  AND lower(COALESCE(rule->'action'->>'type',''))='route'
 				  AND lower(COALESCE(rule->'action'->>'target',''))=lower($1)

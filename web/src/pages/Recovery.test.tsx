@@ -10,7 +10,7 @@ import { NodesPage } from "./NodesPage";
 import { UserAccessIPsPage } from "./UserAccessIPsPage";
 import { AuditPage } from "./AuditPage";
 import { ToastProvider } from "../components/ui";
-import { agentUpgradeState, canRequestUpgrade, upgradeStateLabel } from "../resourceModel";
+import { agentUpgradeLabel, agentUpgradeState, canRequestUpgrade, upgradeStateLabel } from "../resourceModel";
 import { SubscriptionPage } from "./SettingsPage";
 import PortalDashboardPage from "../PortalDashboardPage";
 import { portalApi } from "../portalApi";
@@ -18,7 +18,7 @@ import { portalApi } from "../portalApi";
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
-  vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/machines" ? demoMachines : path === "/nodes" ? demoNodes : path === "/plans" ? demoPlans : path === "/users" ? demoUsers : path === "/settings/site" ? demoSettings.site : []) as never);
+  vi.spyOn(api, "get").mockImplementation(async (path) => (path === "/machines" ? demoMachines : path === "/nodes" ? demoNodes : path === "/plans" ? demoPlans : path.split("?")[0] === "/users" ? demoUsers : path === "/settings/site" ? demoSettings.site : []) as never);
 });
 
 function machineEditor(id?: string) {
@@ -93,6 +93,10 @@ describe("upgrade and applied state", () => {
     const running = { ...machine, agent_upgrade_status: "acknowledged" as const };
     expect(agentUpgradeState(latest)).toBe("latest");
     expect(canRequestUpgrade(running)).toBe(false);
+    const ahead = { ...machine, agent_ahead_of_release: true };
+    expect(upgradeStateLabel(ahead)).toBe("已安装版本高于发布版");
+    expect(agentUpgradeLabel(ahead)).toBe("已安装版本高于发布版");
+    expect(canRequestUpgrade(ahead)).toBe(false);
   });
 
   it("shows a published node's draft separately and refreshes Agent confirmation without leaving", async () => {

@@ -27,6 +27,7 @@ type nodeSnapshot struct {
 }
 
 type NodeRevision struct {
+	RetryOf     *int            `json:"retry_of,omitempty"`
 	Revision    int             `json:"revision"`
 	CreatedAt   time.Time       `json:"created_at"`
 	PublishedBy *string         `json:"published_by"`
@@ -167,7 +168,7 @@ func (s *Store) ListNodeRevisions(ctx context.Context, id string) ([]NodeRevisio
 	if _, err := s.GetNode(ctx, id); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT revision,created_at,published_by,snapshot IS NOT NULL,config,snapshot
+	rows, err := s.pool.Query(ctx, `SELECT revision,created_at,published_by,snapshot IS NOT NULL,config,snapshot,retry_of
 		FROM node_revisions WHERE node_id=$1 ORDER BY revision DESC`, id)
 	if err != nil {
 		return nil, err
@@ -176,7 +177,7 @@ func (s *Store) ListNodeRevisions(ctx context.Context, id string) ([]NodeRevisio
 	items := make([]NodeRevision, 0)
 	for rows.Next() {
 		var item NodeRevision
-		if err := rows.Scan(&item.Revision, &item.CreatedAt, &item.PublishedBy, &item.Restorable, &item.Config, &item.Snapshot); err != nil {
+		if err := rows.Scan(&item.Revision, &item.CreatedAt, &item.PublishedBy, &item.Restorable, &item.Config, &item.Snapshot, &item.RetryOf); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

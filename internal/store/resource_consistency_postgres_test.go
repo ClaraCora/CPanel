@@ -50,9 +50,10 @@ func TestValidateRoutePolicyMutationPostgres(t *testing.T) {
 			// These transaction-local tables isolate every case from application
 			// data, and exercise the real PostgreSQL parser and row-lock behavior.
 			_, err = tx.Exec(ctx, `CREATE TEMP TABLE nodes (
-				id TEXT PRIMARY KEY, status TEXT, kernel_type TEXT,
+				id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Test Node', status TEXT, kernel_type TEXT,
 				route_policy_id TEXT, admin_route_policy_id TEXT, member_route_policy_id TEXT
 			) ON COMMIT DROP;
+			CREATE TEMP TABLE node_drafts (node_id TEXT, document JSONB) ON COMMIT DROP;
 			CREATE TEMP TABLE outbounds (
 				tag TEXT, protocol TEXT, status TEXT, proxy_tag TEXT, kernel_support TEXT[]
 			) ON COMMIT DROP;

@@ -108,7 +108,7 @@ func TestArchiveOutboundReferencesPostgres(t *testing.T) {
 			if err := s.ArchiveOutbound(ctx, "out_target"); !errors.Is(err, test.wantErr) {
 				t.Fatalf("ArchiveOutbound error = %v, want %v", err, test.wantErr)
 			}
-			wantStatus, wantRevision, wantChanges := "archived", 9, 1
+			wantStatus, wantRevision, wantChanges := "archived", 8, 0
 			if test.wantErr != nil {
 				wantStatus, wantRevision, wantChanges = "active", 8, 0
 			}

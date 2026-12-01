@@ -694,44 +694,83 @@ func TestSevenResourceListsExposeEditVersionsPostgres(t *testing.T) {
 	}
 }
 
-func TestUserVersionGuardPreservesTelemetryLockOrderPostgres(t *testing.T) {
-	server, pool, handler := consistencyPostgres(t)
-	first, err := server.store.CreateUser(t.Context(), domain.UserCreate{Name: "First traffic user"})
+func TestUserPlanChangeReconcilesOnlyTargetDespiteUnrelatedTrafficLockPostgres(t *testing.T) {
+	_, pool, handler := consistencyPostgres(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `INSERT INTO access_groups(id,name) VALUES('grp_change','Test group');
+		INSERT INTO plans(id,access_group_id,name,reset_strategy) VALUES
+		('pln_lifetime','grp_change','Lifetime','never'),('pln_month','grp_change','Monthly','calendar_month');
+		INSERT INTO machines(id,name) VALUES('mch_change','Test machine');
+		INSERT INTO nodes(id,machine_id,name,protocol,server_port) VALUES('nod_change','mch_change','Node','socks',1080);
+		INSERT INTO users(id,plan_id,name,uuid,subscription_token_hash,subscription_token_prefix,traffic_used_bytes) VALUES
+		('usr_locked','pln_month','Unrelated account','00000000-0000-4000-8000-000000000001','\x01','one',999),
+		('usr_change','pln_lifetime','Edited account','00000000-0000-4000-8000-000000000002','\x02','two',800)`); err != nil {
+		t.Fatal(err)
+	}
+	location, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := server.store.CreateUser(t.Context(), domain.UserCreate{Name: "Second traffic user"})
+	now := time.Now().In(location)
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, location)
+	if _, err := pool.Exec(ctx, `INSERT INTO traffic_daily(day,user_id,node_id,upload_bytes,download_bytes) VALUES
+		($1::date,'usr_change','nod_change',10,20),($1::date-1,'usr_change','nod_change',200,300)`, month.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO imported_user_traffic_daily(day,user_id,upload_bytes,download_bytes)
+		VALUES($1::date,'usr_change',7,8),($1::date-1,'usr_change',70,80)`, month.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	telemetry, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	telemetry, err := pool.Begin(t.Context())
-	if err != nil {
+	defer telemetry.Rollback(ctx)
+	if _, err := telemetry.Exec(ctx, `SELECT id FROM users WHERE id='usr_locked' FOR UPDATE`); err != nil {
 		t.Fatal(err)
 	}
-	defer telemetry.Rollback(t.Context())
-	if _, err := telemetry.Exec(t.Context(), `SELECT id FROM users WHERE id=$1 FOR UPDATE`, first.ID); err != nil {
+
+	patch := func(body, version string) domain.User {
+		t.Helper()
+		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		request := consistencyRequest(http.MethodPatch, "/ca/ht/yh/usr_change", body, "", version)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(requestCtx))
+		if response.Code != http.StatusOK || requestCtx.Err() != nil {
+			t.Fatalf("edit with unrelated traffic lock held=%d %s err=%v", response.Code, response.Body.String(), requestCtx.Err())
+		}
+		var result struct{ Data domain.User }
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Data
+	}
+	changed := patch(`{"plan_id":"pln_month"}`, `"1"`)
+	nextReset := month.AddDate(0, 1, 0)
+	if changed.TrafficUsedBytes != 45 || changed.TrafficResetAt == nil || !changed.TrafficResetAt.Equal(nextReset) || changed.ConfigVersion != 2 {
+		t.Fatalf("first monthly assignment returned usage=%d reset=%v version=%d", changed.TrafficUsedBytes, changed.TrafficResetAt, changed.ConfigVersion)
+	}
+
+	// A submitted form may repeat the current plan when saving only notes.
+	if _, err := pool.Exec(ctx, `UPDATE users SET traffic_used_bytes=67 WHERE id='usr_change'`); err != nil {
 		t.Fatal(err)
 	}
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		result <- consistencyCall(handler, "PATCH", "/ca/ht/yh/"+second.ID, `{"name":"Edited second user"}`, "", `"1"`)
-	}()
-	select {
-	case response := <-result:
-		t.Fatalf("edit bypassed traffic lock order: %d %s", response.Code, response.Body.String())
-	case <-time.After(100 * time.Millisecond):
+	edited := patch(`{"notes":"note changed","plan_id":"pln_month"}`, `"2"`)
+	if edited.TrafficUsedBytes != 67 || edited.ConfigVersion != 3 || edited.Notes != "note changed" {
+		t.Fatalf("same-plan edit returned usage=%d version=%d notes=%q", edited.TrafficUsedBytes, edited.ConfigVersion, edited.Notes)
 	}
-	bounded, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if _, err := telemetry.Exec(bounded, `UPDATE users SET traffic_used_bytes=20 WHERE id=$1`, second.ID); err != nil {
-		t.Fatalf("single-user version lock inverted telemetry order: %v", err)
+	lifetime := patch(`{"plan_id":"pln_lifetime"}`, `"3"`)
+	if lifetime.TrafficUsedBytes != 67 || lifetime.TrafficResetAt != nil || lifetime.ConfigVersion != 4 {
+		t.Fatalf("lifetime assignment returned usage=%d reset=%v version=%d", lifetime.TrafficUsedBytes, lifetime.TrafficResetAt, lifetime.ConfigVersion)
 	}
-	if err := telemetry.Commit(t.Context()); err != nil {
+	var used int64
+	var reset *time.Time
+	if err := telemetry.QueryRow(ctx, `SELECT traffic_used_bytes,traffic_reset_at FROM users WHERE id='usr_locked'`).Scan(&used, &reset); err != nil {
 		t.Fatal(err)
 	}
-	response := <-result
-	if response.Code != http.StatusOK {
-		t.Fatalf("user save after telemetry=%d %s", response.Code, response.Body.String())
+	if used != 999 || reset != nil {
+		t.Fatalf("unrelated monthly account changed: usage=%d reset=%v", used, reset)
 	}
 }
 

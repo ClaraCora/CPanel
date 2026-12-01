@@ -174,7 +174,7 @@ function MoreHorizontalIcon() {
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></svg>;
 }
 
-export function ConfirmDialog({ open, title, description, confirmLabel = "确认", confirmVariant = "danger", cancelLabel = "取消", loading = false, onConfirm, onClose }: { open: boolean; title: string; description: string; confirmLabel?: string; cancelLabel?: string; confirmVariant?: ButtonVariant; loading?: boolean; onConfirm: () => void; onClose: () => void }) {
+export function ConfirmDialog({ open, title, description, children, confirmLabel = "确认", confirmVariant = "danger", cancelLabel = "取消", loading = false, onConfirm, onClose }: { open: boolean; title: string; description: string; children?: ReactNode; confirmLabel?: string; cancelLabel?: string; confirmVariant?: ButtonVariant; loading?: boolean; onConfirm: () => void; onClose: () => void }) {
   const titleID = useId();
   const descriptionID = useId();
   const dialogRef = useRef<HTMLElement>(null);
@@ -208,7 +208,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel = "确认
     };
   }, [open]);
   if (!open) return null;
-  return createPortal(<div className="confirm-layer"><button type="button" className="confirm-backdrop" aria-label="取消并关闭" onClick={() => { if (!loading) onCloseRef.current(); }} /><section ref={dialogRef} data-modal-root className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby={titleID} aria-describedby={descriptionID} tabIndex={-1}><h2 id={titleID}>{title}</h2><p id={descriptionID}>{description}</p><footer><button ref={cancelRef} type="button" className="button button--secondary" onClick={() => onCloseRef.current()} disabled={loading}>{cancelLabel}</button><Button type="button" variant={confirmVariant} loading={loading} onClick={onConfirm}>{confirmLabel}</Button></footer></section></div>, overlayRoot());
+  return createPortal(<div className="confirm-layer"><button type="button" className="confirm-backdrop" aria-label="取消并关闭" onClick={() => { if (!loading) onCloseRef.current(); }} /><section ref={dialogRef} data-modal-root className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby={titleID} aria-describedby={descriptionID} tabIndex={-1}><h2 id={titleID}>{title}</h2><p id={descriptionID}>{description}</p>{children}<footer><button ref={cancelRef} type="button" className="button button--secondary" onClick={() => onCloseRef.current()} disabled={loading}>{cancelLabel}</button><Button type="button" variant={confirmVariant} loading={loading} onClick={onConfirm}>{confirmLabel}</Button></footer></section></div>, overlayRoot());
 }
 
 const focusableSelector = [

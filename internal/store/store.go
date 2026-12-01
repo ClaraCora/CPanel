@@ -41,7 +41,8 @@ var (
 )
 
 type Store struct {
-	pool *requestPool
+	reconciliation reconciliationMonitor
+	pool           *requestPool
 }
 
 func New(pool *pgxpool.Pool) *Store {

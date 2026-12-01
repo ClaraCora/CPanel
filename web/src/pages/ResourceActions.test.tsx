@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   history.replaceState({}, "", "/plans");
   current = { ...demoPlans[0], status: "active", config_version: 7 };
-  vi.spyOn(api, "get").mockImplementation(async () => [current] as never);
+  vi.spyOn(api, "get").mockImplementation(async (path) => path.endsWith("/impact") ? [] as never : [current] as never);
 });
 
 function open() { return render(<ToastProvider><AdminNavigation><ResourceListPage {...definition} /></AdminNavigation></ToastProvider>); }
@@ -78,6 +78,7 @@ describe("shared resource list write protection", () => {
     await screen.findByRole("table");
     expect(remove).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledWith(`/plans/${current.id}`, { configVersion: 8 });
-    expect(api.get).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(api.get).mock.calls.filter(([path]) => path === "/plans")).toHaveLength(3);
+    expect(api.get).toHaveBeenCalledWith(`/plans/${current.id}/impact`, expect.anything());
   });
 });

@@ -19,7 +19,8 @@ const upgradeMachineSelect = `SELECT id,name,agent_version,COALESCE(agent_upgrad
 	FROM machines WHERE status NOT IN ('disabled','archived')`
 
 const queueUpgradeSQL = `UPDATE machines SET agent_upgrade_task_id=$2,
-	agent_upgrade_requested_at=now(),agent_upgrade_dispatched_at=NULL,
+	agent_upgrade_requested_at=now(),agent_upgrade_dispatched_at=NULL,agent_upgrade_progress_at=NULL,
+	agent_upgrade_deliveries=0,agent_upgrade_last_delivery_at=NULL,
 	agent_upgrade_target_version=$3,agent_upgrade_status='queued',
 	agent_upgrade_acknowledged_at=NULL,agent_upgrade_completed_at=NULL,
 	agent_upgrade_failed_at=NULL,agent_upgrade_error='',updated_at=now()
@@ -27,14 +28,14 @@ const queueUpgradeSQL = `UPDATE machines SET agent_upgrade_task_id=$2,
 
 const newerAgentMessage = "已安装版本高于批次目标，已停止升级"
 
-func installedAgentIsNewer(current, target string) bool {
+func InstalledAgentIsNewer(current, target string) bool {
 	current = "v" + normalizeAgentVersionForComparison(current)
 	target = "v" + normalizeAgentVersionForComparison(target)
 	return semver.IsValid(current) && semver.IsValid(target) && semver.Compare(current, target) > 0
 }
 
 func planBatchItem(batch *pgx.Batch, m upgradeMachine, target string) (task, state, message string) {
-	if installedAgentIsNewer(m.Version, target) {
+	if InstalledAgentIsNewer(m.Version, target) {
 		return "", "failed", newerAgentMessage
 	}
 	switch m.TaskStatus {
@@ -99,9 +100,9 @@ func (s *Store) RetryAgentUpgradeBatchItem(ctx context.Context, id, machineID, l
 	if err != nil {
 		return nil, err
 	}
-	var status, target string
-	err = tx.QueryRow(ctx, `SELECT i.status,b.target_version FROM agent_upgrade_batch_items i JOIN agent_upgrade_batches b ON b.id=i.batch_id
-		WHERE i.batch_id=$1 AND i.machine_id=$2 FOR UPDATE OF i`, id, machineID).Scan(&status, &target)
+	var status, target, previousError string
+	err = tx.QueryRow(ctx, `SELECT i.status,b.target_version,i.error FROM agent_upgrade_batch_items i JOIN agent_upgrade_batches b ON b.id=i.batch_id
+		WHERE i.batch_id=$1 AND i.machine_id=$2 FOR UPDATE OF i`, id, machineID).Scan(&status, &target, &previousError)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -122,6 +123,9 @@ func (s *Store) RetryAgentUpgradeBatchItem(ctx context.Context, id, machineID, l
 	if state == "failed" {
 		return nil, ErrAgentUpgradePending
 	}
+	batch.Queue(`INSERT INTO agent_upgrade_previous_attempts(batch_id,machine_id,task_id,agent_version,status,error,ended_at)
+		SELECT batch_id,machine_id,task_id,agent_version,status,$3,updated_at
+		FROM agent_upgrade_batch_items WHERE batch_id=$1 AND machine_id=$2`, id, machineID, archivedUpgradeReason(previousError))
 	batch.Queue(`UPDATE agent_upgrade_batch_items SET task_id=$3,status=$4,error=$5,agent_version=$6,updated_at=now()
 		WHERE batch_id=$1 AND machine_id=$2`, id, machineID, task, state, message, m.Version)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {

@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderResource } from "../test/renderResource";
 import { api } from "../api";
-import { demoGroups, demoMachines, demoNodes, demoPlans, demoUsers } from "../mock";
+import { demoGroups, demoMachines, demoNodes, demoPlans, demoUserPage, demoUsers } from "../mock";
 import type { User } from "../types";
 import { NodesPage } from "./NodesPage";
 import { MachinesPage, PlansPage, UsersPage } from "./ResourcePages";
@@ -21,8 +21,9 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/?demo=1");
   const resources: Record<string, unknown> = {
     "/machines": demoMachines, "/nodes": demoNodes, "/plans": demoPlans, "/users": accounts, "/access-groups": demoGroups,
+    ...Object.fromEntries(accounts.map((account) => [`/users/${account.id}`, account])),
   };
-  vi.spyOn(api, "get").mockImplementation(async (path) => resources[path] as never);
+  vi.spyOn(api, "get").mockImplementation(async (path) => (path.startsWith("/users?") ? demoUserPage(accounts, path) : resources[path]) as never);
 });
 
 describe("clear resource list workflows", () => {
@@ -31,11 +32,11 @@ describe("clear resource list workflows", () => {
       { ...demoUsers[0], name: "MC", email: null, portal_login: "member", uuid: demoUsers[0].uuid.toUpperCase() },
       { ...demoUsers[1], name: "朋友", email: "friend@example.test", portal_login: "buddy", id: "usr_123xyz456", notes: "续费提醒" },
     ];
-    vi.mocked(api.get).mockImplementation(async (path) => (path === "/users" ? accountsForSearch : demoPlans) as never);
+    vi.mocked(api.get).mockImplementation(async (path) => (path.startsWith("/users?") ? demoUserPage(accountsForSearch, path) : path === "/users" ? accountsForSearch : demoPlans) as never);
     renderResource(UsersPage, "/users");
     expect(screen.getByRole("button", { name: "全部" })).toBeTruthy();
     expect(screen.queryByText("0 条记录")).toBeNull();
-    const table = await screen.findByRole("table");
+    await screen.findByRole("table");
     const input = screen.getByRole("textbox", { name: "搜索订阅账号" });
     for (const [query, expected] of [
       ["mc", "MC"], ["buddy", "朋友"], ["@example.test", "朋友"],
@@ -43,11 +44,11 @@ describe("clear resource list workflows", () => {
       ["标准套餐", "MC"], ["续费", "朋友"], ["2026-12-31", "MC"],
     ]) {
       fireEvent.change(input, { target: { value: query } });
-      expect(within(table).getAllByRole("row")).toHaveLength(2);
-      expect(within(table).getByRole("button", { name: `查看并编辑 ${expected}` })).toBeTruthy();
+      await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
+      expect(within(screen.getByRole("table")).getByRole("button", { name: `查看并编辑 ${expected}` })).toBeTruthy();
     }
     fireEvent.change(input, { target: { value: "subscription_available" } });
-    expect(screen.getByText("没有符合搜索条件的记录")).toBeTruthy();
+    expect(await screen.findByText("没有符合搜索条件的记录")).toBeTruthy();
   });
 
   it("opens each destination from the expanded plan table independently", async () => {
@@ -77,17 +78,17 @@ describe("clear resource list workflows", () => {
 
   it("combines role, status, plan, and search, then clears all filters", async () => {
     renderResource(UsersPage, "/users");
-    const table = await screen.findByRole("table", { name: "订阅账号列表" });
+    await screen.findByRole("table", { name: "订阅账号列表" });
     fireEvent.click(screen.getByRole("button", { name: /用户\s*3/ }));
     fireEvent.change(screen.getByLabelText("按状态筛选订阅账号"), { target: { value: "active" } });
     fireEvent.change(screen.getByLabelText("按套餐筛选订阅账号"), { target: { value: "标准套餐" } });
     fireEvent.change(screen.getByRole("textbox", { name: "搜索订阅账号" }), { target: { value: "测试成员" } });
-    expect(within(table).getAllByRole("row")).toHaveLength(2);
-    expect(within(table).getByText("测试成员甲")).toBeTruthy();
+    await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
+    expect(within(screen.getByRole("table")).getByText("测试成员甲")).toBeTruthy();
 
     fireEvent.change(screen.getByRole("textbox", { name: "搜索订阅账号" }), { target: { value: "不存在的账号" } });
-    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
-    expect(screen.getAllByRole("row")).toHaveLength(accounts.length + 1);
+    fireEvent.click(await screen.findByRole("button", { name: "清除筛选" }));
+    await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(accounts.length + 1));
     expect((screen.getByLabelText("按套餐筛选订阅账号") as HTMLSelectElement).value).toBe("");
   });
 

@@ -104,7 +104,7 @@ export function UsersPage() {
     title="订阅账号"
     description="管理员可登录后台并使用订阅；用户与朋友仅能使用订阅"
     endpoint="/users"
-    list={{ kind: "users", searchText: accountSearchText, searchPlaceholder: "搜索名称、邮箱或门户账号", note: "管理员可登录后台，用户与朋友使用订阅中心。管理员代入订阅中心时保持只读。", categories: [{ value: "user", label: "用户", matches: (item) => item.role === "user" }, { value: "friend", label: "朋友", matches: (item) => item.role === "friend" }, { value: "admin", label: "管理员", matches: (item) => item.role === "admin" }], filter: { label: "按套餐筛选订阅账号", allLabel: "全部套餐", value: (item) => item.plan_name || "未分配" } }}
+    list={{ kind: "users", searchText: accountSearchText, searchPlaceholder: "搜索名称、邮箱或门户账号", note: "管理员可登录后台，用户与朋友使用订阅中心。管理员代入订阅中心时保持只读。", categories: [{ value: "user", label: "用户", matches: (item) => item.role === "user" }, { value: "friend", label: "朋友", matches: (item) => item.role === "friend" }, { value: "admin", label: "管理员", matches: (item) => item.role === "admin" }], filter: { label: "按套餐筛选订阅账号", allLabel: "全部套餐", options: [...plans.map((plan) => plan.name), "未分配"], value: (item) => item.plan_name || "未分配" } }}
     createLabel="添加用户或朋友"
     subscriptionActions
 	portalActions

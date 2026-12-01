@@ -18,21 +18,33 @@ import (
 )
 
 type Options struct {
-	SourcePath string
-	FriendIDs  map[int64]bool
-	SkipNodeID map[int64]bool
+	SourcePath           string
+	FriendIDs            map[int64]bool
+	SkipNodeID           map[int64]bool
+	SourceTimezone       string
+	PlanReset            map[int64]string
+	DryRun               bool
+	StatsOnly            bool
+	AcceptMonthlyDetails bool
+	From, To             string
 }
 
 type Result struct {
-	Machines     int `json:"machines"`
-	Nodes        int `json:"nodes"`
-	Endpoints    int `json:"endpoints"`
-	AccessGroups int `json:"access_groups"`
-	Plans        int `json:"plans"`
-	Users        int `json:"users"`
-	Routes       int `json:"routes"`
-	NodeStats    int `json:"node_stats"`
-	UserStats    int `json:"user_stats"`
+	DryRun             bool                `json:"dry_run"`
+	SourceTimezone     string              `json:"source_timezone"`
+	MissingBindings    []MissingBinding    `json:"missing_bindings,omitempty"`
+	MonthlyDifferences []MonthlyDifference `json:"monthly_differences,omitempty"`
+	SkippedResources   []string            `json:"skipped_resources,omitempty"`
+	PlanResets         []PlanReset         `json:"plan_resets,omitempty"`
+	Machines           int                 `json:"machines"`
+	Nodes              int                 `json:"nodes"`
+	Endpoints          int                 `json:"endpoints"`
+	AccessGroups       int                 `json:"access_groups"`
+	Plans              int                 `json:"plans"`
+	Users              int                 `json:"users"`
+	Routes             int                 `json:"routes"`
+	NodeStats          int                 `json:"node_stats"`
+	UserStats          int                 `json:"user_stats"`
 }
 
 type Importer struct{ target *pgxpool.Pool }
@@ -48,61 +60,103 @@ func (i *Importer) Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, fmt.Errorf("resolve Xboard database path: %w", err)
 	}
 	sourceURL := url.URL{Scheme: "file", Path: filepath.ToSlash(absolutePath), RawQuery: "mode=ro"}
-	source, err := sql.Open("sqlite", sourceURL.String())
+	db, err := sql.Open("sqlite", sourceURL.String())
 	if err != nil {
 		return Result{}, fmt.Errorf("open Xboard database: %w", err)
 	}
-	defer source.Close()
-	if err := source.PingContext(ctx); err != nil {
+	defer db.Close()
+	if err := db.PingContext(ctx); err != nil {
 		return Result{}, fmt.Errorf("read Xboard database: %w", err)
 	}
 
+	source, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Result{}, err
+	}
+	defer source.Rollback()
 	tx, err := i.target.Begin(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	result := Result{}
-	machineHosts, err := rootMachineHosts(ctx, source, options.SkipNodeID)
+	options.SourceTimezone, err = historyTimezone(ctx, tx, options.SourceTimezone)
+	if err != nil {
+		return Result{}, err
+	}
+	loc, err := options.validate()
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{DryRun: options.DryRun, SourceTimezone: loc.String()}
+	var nodeParents map[int64]int64
+	var newRoots, newUsers map[int64]bool
+	if options.StatsOnly {
+		nodeParents, err = sourceNodeParents(ctx, source, options.SkipNodeID)
+	} else {
+		nodeParents, newRoots, newUsers, err = importResources(ctx, source, tx, options, &result)
+	}
 	if err != nil {
 		return result, err
 	}
-	if result.Machines, err = importMachines(ctx, source, tx, machineHosts); err != nil {
+	if result.NodeStats, err = importStats(ctx, source, tx, loc, options, nodeParents, newRoots, false); err != nil {
 		return result, err
 	}
-	routeCount, validRoutes, err := importRoutes(ctx, source, tx)
-	if err != nil {
+	if result.UserStats, err = importStats(ctx, source, tx, loc, options, nil, newUsers, true); err != nil {
 		return result, err
 	}
-	result.Routes = routeCount
-	nodeParents, importedRoots, err := importNodes(ctx, source, tx, options.SkipNodeID, validRoutes, &result)
-	if err != nil {
-		return result, err
+	if result.NodeStats+result.UserStats > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO xboard_history_timezone(timezone) VALUES($1) ON CONFLICT DO NOTHING`, loc.String()); err != nil {
+			return result, err
+		}
+		if _, err := historyTimezone(ctx, tx, loc.String()); err != nil {
+			return result, err
+		}
 	}
-	groupCount, validGroups, err := importGroups(ctx, source, tx, nodeParents, importedRoots)
-	if err != nil {
-		return result, err
+	if len(newUsers) > 0 {
+		if err := verifyImportedMonthlyUsage(ctx, tx, newUsers, options.AcceptMonthlyDetails, &result); err != nil {
+			return result, err
+		}
 	}
-	result.AccessGroups = groupCount
-	planCount, validPlans, err := importPlans(ctx, source, tx, validGroups)
-	if err != nil {
-		return result, err
-	}
-	result.Plans = planCount
-	if result.Users, err = importUsers(ctx, source, tx, options.FriendIDs, validGroups, validPlans); err != nil {
-		return result, err
-	}
-	if result.NodeStats, err = importNodeStats(ctx, source, tx, nodeParents, importedRoots); err != nil {
-		return result, err
-	}
-	if result.UserStats, err = importUserStats(ctx, source, tx); err != nil {
-		return result, err
+	if options.DryRun {
+		return result, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return result, err
 	}
 	return result, nil
+}
+
+// A full import brings historical traffic only for resources created in this transaction.
+func importResources(ctx context.Context, source *sql.Tx, tx pgx.Tx, options Options, result *Result) (map[int64]int64, map[int64]bool, map[int64]bool, error) {
+	hosts, err := rootMachineHosts(ctx, source, options.SkipNodeID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if result.Machines, err = importMachines(ctx, source, tx, hosts, result); err != nil {
+		return nil, nil, nil, err
+	}
+	routes, validRoutes, err := importRoutes(ctx, source, tx, result)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result.Routes = routes
+	parents, newRoots, err := importNodes(ctx, source, tx, options.SkipNodeID, validRoutes, result)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	groups, validGroups, err := importGroups(ctx, source, tx, parents, newRoots, options.SkipNodeID, result)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result.AccessGroups = groups
+	plans, validPlans, err := importPlans(ctx, source, tx, validGroups, options, result)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result.Plans = plans
+	newUsers := map[int64]bool{}
+	result.Users, err = importUsers(ctx, source, tx, options.FriendIDs, validGroups, validPlans, newUsers, result)
+	return parents, newRoots, newUsers, err
 }
 
 // BackfillSubscriptionTokens restores only the recoverable Xboard subscription tokens.
@@ -186,8 +240,8 @@ type sourceNode struct {
 	UpdatedAt        any
 }
 
-func rootMachineHosts(ctx context.Context, source *sql.DB, skipped map[int64]bool) (map[int64]string, error) {
-	rows, err := source.QueryContext(ctx, `SELECT machine_id,host,id FROM v2_server WHERE parent_id=0 AND machine_id IS NOT NULL ORDER BY id`)
+func rootMachineHosts(ctx context.Context, source *sql.Tx, skipped map[int64]bool) (map[int64]string, error) {
+	rows, err := source.QueryContext(ctx, `SELECT machine_id,host,id FROM v2_server WHERE COALESCE(parent_id,0)=0 AND machine_id IS NOT NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +260,7 @@ func rootMachineHosts(ctx context.Context, source *sql.DB, skipped map[int64]boo
 	return result, rows.Err()
 }
 
-func importMachines(ctx context.Context, source *sql.DB, tx pgx.Tx, hosts map[int64]string) (int, error) {
+func importMachines(ctx context.Context, source *sql.Tx, tx pgx.Tx, hosts map[int64]string, result *Result) (int, error) {
 	rows, err := source.QueryContext(ctx, `SELECT id,name,COALESCE(notes,''),created_at,updated_at FROM v2_server_machine ORDER BY id`)
 	if err != nil {
 		return 0, err
@@ -224,19 +278,22 @@ func importMachines(ctx context.Context, source *sql.DB, tx pgx.Tx, hosts map[in
 		if !wanted {
 			continue
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO machines(id,name,host,notes,status,kernel_type,created_at,updated_at)
-			VALUES($1,$2,$3,$4,'pending','singbox',$5,$6) ON CONFLICT(id) DO UPDATE SET
-			name=EXCLUDED.name,host=EXCLUDED.host,notes=EXCLUDED.notes,status='pending',updated_at=EXCLUDED.updated_at`,
+		change, err := tx.Exec(ctx, `INSERT INTO machines(id,name,host,notes,status,kernel_type,created_at,updated_at)
+			VALUES($1,$2,$3,$4,'pending','singbox',$5,$6) ON CONFLICT(id) DO NOTHING`,
 			machineID(id), name, host, notes, sourceTimeOrNow(created), sourceTimeOrNow(updated))
 		if err != nil {
 			return count, err
+		}
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, machineID(id))
+			continue
 		}
 		count++
 	}
 	return count, rows.Err()
 }
 
-func importRoutes(ctx context.Context, source *sql.DB, tx pgx.Tx) (int, map[int64]bool, error) {
+func importRoutes(ctx context.Context, source *sql.Tx, tx pgx.Tx, result *Result) (int, map[int64]bool, error) {
 	rows, err := source.QueryContext(ctx, `SELECT id,remarks,COALESCE(match,'[]'),action,COALESCE(action_value,''),created_at,updated_at FROM v2_server_route ORDER BY id`)
 	if err != nil {
 		return 0, nil, err
@@ -259,20 +316,24 @@ func importRoutes(ctx context.Context, source *sql.DB, tx pgx.Tx) (int, map[int6
 		if err != nil {
 			return count, nil, err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO route_policies(id,name,status,notes,created_at,updated_at) VALUES($1,$2,'draft',$3,$4,$5)
-			ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,status='draft',notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at`,
+		change, err := tx.Exec(ctx, `INSERT INTO route_policies(id,name,status,notes,created_at,updated_at) VALUES($1,$2,'disabled',$3,$4,$5)
+			ON CONFLICT(id) DO NOTHING`,
 			routeID(id), name, string(notes), sourceTimeOrNow(created), sourceTimeOrNow(updated))
 		if err != nil {
 			return count, nil, err
 		}
 		valid[id] = true
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, routeID(id))
+			continue
+		}
 		count++
 	}
 	return count, valid, rows.Err()
 }
 
-func importNodes(ctx context.Context, source *sql.DB, tx pgx.Tx, skipped map[int64]bool, validRoutes map[int64]bool, result *Result) (map[int64]int64, map[int64]bool, error) {
-	rows, err := source.QueryContext(ctx, `SELECT id,parent_id,COALESCE(machine_id,0),type,COALESCE(group_ids,'[]'),COALESCE(route_ids,'[]'),name,host,COALESCE(port,''),server_port,COALESCE(protocol_settings,'{}'),show,enabled,created_at,updated_at FROM v2_server ORDER BY parent_id,id`)
+func importNodes(ctx context.Context, source *sql.Tx, tx pgx.Tx, skipped map[int64]bool, validRoutes map[int64]bool, result *Result) (map[int64]int64, map[int64]bool, error) {
+	rows, err := source.QueryContext(ctx, `SELECT id,COALESCE(parent_id,0),COALESCE(machine_id,0),type,COALESCE(group_ids,'[]'),COALESCE(route_ids,'[]'),name,host,COALESCE(port,''),server_port,COALESCE(protocol_settings,'{}'),show,enabled,created_at,updated_at FROM v2_server ORDER BY parent_id,id`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -308,23 +369,20 @@ func importNodes(ctx context.Context, source *sql.DB, tx pgx.Tx, skipped map[int
 				break
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO nodes(id,machine_id,route_policy_id,name,protocol,listen_ip,server_port,kernel_type,config,status,created_at,updated_at)
-			VALUES($1,$2,$3,$4,$5,'0.0.0.0',$6,'singbox',$7,'draft',$8,$9) ON CONFLICT(id) DO UPDATE SET
-			machine_id=EXCLUDED.machine_id,route_policy_id=EXCLUDED.route_policy_id,name=EXCLUDED.name,protocol=EXCLUDED.protocol,
-			server_port=EXCLUDED.server_port,config=EXCLUDED.config,status='draft',updated_at=EXCLUDED.updated_at`,
+		change, err := tx.Exec(ctx, `INSERT INTO nodes(id,machine_id,route_policy_id,name,protocol,listen_ip,server_port,kernel_type,config,status,created_at,updated_at)
+			VALUES($1,$2,$3,$4,$5,'0.0.0.0',$6,'singbox',$7,'draft',$8,$9) ON CONFLICT(id) DO NOTHING`,
 			nodeID(item.ID), machineID(item.MachineID), route, item.Name, strings.ToLower(item.Type), item.ServerPort, validJSON(item.ProtocolSettings), sourceTimeOrNow(item.CreatedAt), sourceTimeOrNow(item.UpdatedAt))
 		if err != nil {
 			return nil, nil, err
+		}
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, nodeID(item.ID))
+			continue
 		}
 		importedRoots[item.ID] = true
 		result.Nodes++
 	}
 
-	for rootID := range importedRoots {
-		if _, err := tx.Exec(ctx, `DELETE FROM node_endpoints WHERE node_id=$1 AND id LIKE 'ep_xb_%'`, nodeID(rootID)); err != nil {
-			return nil, nil, err
-		}
-	}
 	for _, item := range all {
 		rootID := parents[item.ID]
 		if rootID == 0 || skipped[rootID] || !importedRoots[rootID] {
@@ -351,13 +409,14 @@ func importNodes(ctx context.Context, source *sql.DB, tx pgx.Tx, skipped map[int
 	return parents, importedRoots, nil
 }
 
-func importGroups(ctx context.Context, source *sql.DB, tx pgx.Tx, parents map[int64]int64, importedRoots map[int64]bool) (int, map[int64]bool, error) {
+func importGroups(ctx context.Context, source *sql.Tx, tx pgx.Tx, parents map[int64]int64, importedRoots, skipped map[int64]bool, result *Result) (int, map[int64]bool, error) {
 	rows, err := source.QueryContext(ctx, `SELECT id,name,created_at,updated_at FROM v2_server_group ORDER BY id`)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer rows.Close()
 	count := 0
+	newGroups := map[int64]bool{}
 	valid := map[int64]bool{}
 	for rows.Next() {
 		var id int64
@@ -366,21 +425,23 @@ func importGroups(ctx context.Context, source *sql.DB, tx pgx.Tx, parents map[in
 		if err := rows.Scan(&id, &name, &created, &updated); err != nil {
 			return count, nil, err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO access_groups(id,name,status,notes,created_at,updated_at) VALUES($1,$2,'active',$3,$4,$5)
-			ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at`, groupID(id), name, fmt.Sprintf("从 Xboard 权限组 %d 导入", id), sourceTimeOrNow(created), sourceTimeOrNow(updated))
+		change, err := tx.Exec(ctx, `INSERT INTO access_groups(id,name,status,notes,created_at,updated_at) VALUES($1,$2,'active',$3,$4,$5)
+			ON CONFLICT(id) DO NOTHING`, groupID(id), name, fmt.Sprintf("从 Xboard 权限组 %d 导入", id), sourceTimeOrNow(created), sourceTimeOrNow(updated))
 		if err != nil {
 			return count, nil, err
 		}
 		valid[id] = true
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, groupID(id))
+			continue
+		}
+		newGroups[id] = true
 		count++
 	}
 	if err := rows.Err(); err != nil {
 		return count, nil, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM access_group_nodes WHERE access_group_id LIKE 'grp_xb_%' AND node_id LIKE 'nod_xb_%'`); err != nil {
-		return count, nil, err
-	}
-	serverRows, err := source.QueryContext(ctx, `SELECT id,group_ids FROM v2_server WHERE parent_id=0 AND machine_id IS NOT NULL`)
+	serverRows, err := source.QueryContext(ctx, `SELECT id,COALESCE(group_ids,'[]') FROM v2_server WHERE COALESCE(parent_id,0)=0 AND machine_id IS NOT NULL`)
 	if err != nil {
 		return count, nil, err
 	}
@@ -392,11 +453,26 @@ func importGroups(ctx context.Context, source *sql.DB, tx pgx.Tx, parents map[in
 			return count, nil, err
 		}
 		rootID := parents[id]
-		if rootID == 0 || !importedRoots[rootID] {
+		if rootID == 0 || skipped[rootID] {
 			continue
 		}
 		for _, group := range intList(groups) {
 			if !valid[group] {
+				continue
+			}
+			switch {
+			case !importedRoots[rootID] && !newGroups[group]:
+				continue
+			case !importedRoots[rootID] || !newGroups[group]:
+				var missing bool
+				err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM access_groups g,nodes n WHERE g.id=$1 AND n.id=$2
+					AND g.status<>'archived' AND n.status<>'archived' AND NOT EXISTS (SELECT 1 FROM access_group_nodes gn WHERE gn.access_group_id=g.id AND gn.node_id=n.id))`, groupID(group), nodeID(rootID)).Scan(&missing)
+				if err != nil {
+					return count, nil, err
+				}
+				if missing {
+					result.MissingBindings = append(result.MissingBindings, MissingBinding{GroupID: groupID(group), NodeID: nodeID(rootID)})
+				}
 				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO access_group_nodes(access_group_id,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, groupID(group), nodeID(rootID)); err != nil {
@@ -407,8 +483,12 @@ func importGroups(ctx context.Context, source *sql.DB, tx pgx.Tx, parents map[in
 	return count, valid, serverRows.Err()
 }
 
-func importPlans(ctx context.Context, source *sql.DB, tx pgx.Tx, validGroups map[int64]bool) (int, map[int64]bool, error) {
-	rows, err := source.QueryContext(ctx, `SELECT id,group_id,transfer_enable,name,COALESCE(speed_limit,0),COALESCE(device_limit,0),created_at,updated_at FROM v2_plan ORDER BY id`)
+func importPlans(ctx context.Context, source *sql.Tx, tx pgx.Tx, validGroups map[int64]bool, options Options, result *Result) (int, map[int64]bool, error) {
+	resetColumn, systemMethod, err := sourceResetFields(ctx, source)
+	if err != nil {
+		return 0, nil, err
+	}
+	rows, err := source.QueryContext(ctx, `SELECT id,group_id,transfer_enable,name,COALESCE(speed_limit,0),COALESCE(device_limit,0),created_at,updated_at,`+resetColumn+` FROM v2_plan ORDER BY id`)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -419,27 +499,62 @@ func importPlans(ctx context.Context, source *sql.DB, tx pgx.Tx, validGroups map
 		var id, group, trafficGB, speed, devices int64
 		var name string
 		var created, updated any
-		if err := rows.Scan(&id, &group, &trafficGB, &name, &speed, &devices, &created, &updated); err != nil {
+		var method sql.NullString
+		if err := rows.Scan(&id, &group, &trafficGB, &name, &speed, &devices, &created, &updated, &method); err != nil {
 			return count, nil, err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plans WHERE id=$1)`, planID(id)).Scan(&exists); err != nil {
+			return count, nil, err
+		}
+		valid[id] = true
+		if exists {
+			result.SkippedResources = append(result.SkippedResources, planID(id))
+			continue
+		}
+		mapping := resolvePlanReset(id, method, systemMethod, options.PlanReset[id])
+		result.PlanResets = append(result.PlanResets, mapping)
+		if mapping.Target == "" {
+			continue
 		}
 		if !validGroups[group] {
 			return count, nil, fmt.Errorf("Xboard plan %d references missing group %d", id, group)
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO plans(id,access_group_id,name,status,traffic_limit_bytes,speed_limit_mbps,device_limit,default_valid_days,notes,created_at,updated_at)
-			VALUES($1,$2,$3,'active',$4,$5,$6,0,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET access_group_id=EXCLUDED.access_group_id,name=EXCLUDED.name,
-			traffic_limit_bytes=EXCLUDED.traffic_limit_bytes,speed_limit_mbps=EXCLUDED.speed_limit_mbps,device_limit=EXCLUDED.device_limit,notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at`,
-			planID(id), groupID(group), name, trafficGB*1024*1024*1024, speed, devices, fmt.Sprintf("从 Xboard 套餐 %d 导入", id), sourceTimeOrNow(created), sourceTimeOrNow(updated))
+		change, err := tx.Exec(ctx, `INSERT INTO plans(id,access_group_id,name,status,traffic_limit_bytes,speed_limit_mbps,device_limit,default_valid_days,reset_strategy,notes,created_at,updated_at)
+			VALUES($1,$2,$3,'active',$4,$5,$6,0,$10,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
+			planID(id), groupID(group), name, trafficGB*1024*1024*1024, speed, devices, fmt.Sprintf("从 Xboard 套餐 %d 导入", id), sourceTimeOrNow(created), sourceTimeOrNow(updated), mapping.Target)
 		if err != nil {
 			return count, nil, err
 		}
 		valid[id] = true
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, planID(id))
+			continue
+		}
 		count++
 	}
-	return count, valid, rows.Err()
+	if err := rows.Err(); err != nil {
+		return count, nil, err
+	}
+	for id := range options.PlanReset {
+		if !valid[id] {
+			return count, nil, fmt.Errorf("--plan-reset references absent XBoard plan %d", id)
+		}
+	}
+	var unresolved []string
+	for _, mapping := range result.PlanResets {
+		if mapping.Target == "" {
+			unresolved = append(unresolved, fmt.Sprintf("%d (%s)", mapping.ID, mapping.Source))
+		}
+	}
+	if len(unresolved) > 0 {
+		return count, nil, fmt.Errorf("explicit --plan-reset ID=calendar_month|never required for plans: %s", strings.Join(unresolved, ", "))
+	}
+	return count, valid, nil
 }
 
-func importUsers(ctx context.Context, source *sql.DB, tx pgx.Tx, friends, validGroups, validPlans map[int64]bool) (int, error) {
-	rows, err := source.QueryContext(ctx, `SELECT id,email,token,uuid,group_id,plan_id,COALESCE(speed_limit,0),COALESCE(device_limit,0),u,d,transfer_enable,banned,expired_at,COALESCE(remarks,''),created_at,updated_at,next_reset_at FROM v2_user WHERE is_admin=0 ORDER BY id`)
+func importUsers(ctx context.Context, source *sql.Tx, tx pgx.Tx, friends, validGroups, validPlans, newUsers map[int64]bool, result *Result) (int, error) {
+	rows, err := source.QueryContext(ctx, `SELECT id,email,token,uuid,COALESCE(group_id,0),COALESCE(plan_id,0),COALESCE(speed_limit,0),COALESCE(device_limit,0),u,d,transfer_enable,banned,expired_at,COALESCE(remarks,''),created_at,updated_at,next_reset_at FROM v2_user WHERE is_admin=0 ORDER BY id`)
 	if err != nil {
 		return 0, err
 	}
@@ -475,95 +590,20 @@ func importUsers(ctx context.Context, source *sql.DB, tx pgx.Tx, friends, validG
 		if len(prefix) > 12 {
 			prefix = prefix[:12]
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO users(id,role,plan_id,access_group_override_id,name,email,uuid,subscription_token_hash,subscription_token_prefix,subscription_token_plain,status,
+		change, err := tx.Exec(ctx, `INSERT INTO users(id,role,plan_id,access_group_override_id,name,email,uuid,subscription_token_hash,subscription_token_prefix,subscription_token_plain,status,
 			traffic_limit_override_bytes,speed_limit_override_mbps,device_limit_override,traffic_used_bytes,traffic_reset_at,expires_at,notes,created_at,updated_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12::bigint,0),NULLIF($13::integer,0),NULLIF($14::integer,0),$15,$16,$17,$18,$19,$20)
-			ON CONFLICT(id) DO UPDATE SET role=EXCLUDED.role,plan_id=EXCLUDED.plan_id,access_group_override_id=EXCLUDED.access_group_override_id,
-			name=EXCLUDED.name,email=EXCLUDED.email,uuid=EXCLUDED.uuid,subscription_token_hash=EXCLUDED.subscription_token_hash,
-			subscription_token_prefix=EXCLUDED.subscription_token_prefix,subscription_token_plain=EXCLUDED.subscription_token_plain,
-			status=EXCLUDED.status,traffic_limit_override_bytes=EXCLUDED.traffic_limit_override_bytes,
-			speed_limit_override_mbps=EXCLUDED.speed_limit_override_mbps,device_limit_override=EXCLUDED.device_limit_override,
-			traffic_used_bytes=EXCLUDED.traffic_used_bytes,traffic_reset_at=EXCLUDED.traffic_reset_at,expires_at=EXCLUDED.expires_at,notes=EXCLUDED.notes,updated_at=EXCLUDED.updated_at`,
+			ON CONFLICT(id) DO NOTHING`,
 			userID(id), role, importedPlan, importedGroup, email, email, uuid, digest[:], prefix, token, status, limit, speed, devices, upload+download,
 			nullableSourceTime(reset), nullableSourceTime(expires), notes, sourceTimeOrNow(created), sourceTimeOrNow(updated))
 		if err != nil {
 			return count, err
 		}
-		count++
-	}
-	return count, rows.Err()
-}
-
-func importNodeStats(ctx context.Context, source *sql.DB, tx pgx.Tx, parents map[int64]int64, importedRoots map[int64]bool) (int, error) {
-	rows, err := source.QueryContext(ctx, `SELECT server_id,u,d,record_at FROM v2_stat_server WHERE record_type='d' ORDER BY record_at,server_id`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	type dailyTraffic struct {
-		rootID   int64
-		day      time.Time
-		upload   int64
-		download int64
-	}
-	totals := map[string]dailyTraffic{}
-	for rows.Next() {
-		var id, upload, download int64
-		var at any
-		if err := rows.Scan(&id, &upload, &download, &at); err != nil {
-			return 0, err
-		}
-		root := parents[id]
-		if root == 0 || !importedRoots[root] {
+		if change.RowsAffected() == 0 {
+			result.SkippedResources = append(result.SkippedResources, userID(id))
 			continue
 		}
-		day := nullableSourceTime(at)
-		if day == nil {
-			continue
-		}
-		key := fmt.Sprintf("%d/%s", root, day.Format("2006-01-02"))
-		total := totals[key]
-		total.rootID = root
-		total.day = *day
-		total.upload += upload
-		total.download += download
-		totals[key] = total
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	count := 0
-	for _, total := range totals {
-		if _, err := tx.Exec(ctx, `INSERT INTO imported_node_traffic_daily(day,node_id,upload_bytes,download_bytes) VALUES($1,$2,$3,$4)
-			ON CONFLICT(day,node_id) DO UPDATE SET upload_bytes=EXCLUDED.upload_bytes,download_bytes=EXCLUDED.download_bytes`, total.day, nodeID(total.rootID), total.upload, total.download); err != nil {
-			return count, err
-		}
-		count++
-	}
-	return count, nil
-}
-
-func importUserStats(ctx context.Context, source *sql.DB, tx pgx.Tx) (int, error) {
-	rows, err := source.QueryContext(ctx, `SELECT user_id,SUM(u),SUM(d),record_at FROM v2_stat_user WHERE record_type='d' AND user_id<>1 GROUP BY record_at,user_id ORDER BY record_at,user_id`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	count := 0
-	for rows.Next() {
-		var id, upload, download int64
-		var at any
-		if err := rows.Scan(&id, &upload, &download, &at); err != nil {
-			return count, err
-		}
-		day := nullableSourceTime(at)
-		if day == nil {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO imported_user_traffic_daily(day,user_id,upload_bytes,download_bytes) VALUES($1,$2,$3,$4)
-			ON CONFLICT(day,user_id) DO UPDATE SET upload_bytes=EXCLUDED.upload_bytes,download_bytes=EXCLUDED.download_bytes`, *day, userID(id), upload, download); err != nil {
-			return count, err
-		}
+		newUsers[id] = true
 		count++
 	}
 	return count, rows.Err()

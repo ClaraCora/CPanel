@@ -30,6 +30,7 @@ function wirePathname(path: string): string {
   if (segments[0] === "account") return segments[1] === "profile" ? "/zh/zl" : "/zh/mm";
   if (segments[0] === "tools" && segments[1] === "reality-keypair") return "/gj/xsmy";
   if (segments[0] === "overview") return "/zl";
+  if (segments[0] === "history" && segments[1] === "reconciliation") return "/ls/dz";
   if (segments[0] === "history") return "/ls";
   if (segments[0] === "audit-events") return "/sj";
   if (segments[0] === "user-access-ips") return segments[1] === "location" ? "/yh/fwjl/gs" : "/yh/fwjl";
@@ -44,10 +45,13 @@ function wirePathname(path: string): string {
   const resource = resourcePaths[segments[0]];
   if (!resource) return path;
   const tail = segments.slice(1);
+  if (["plans", "access-groups"].includes(segments[0]) && tail[1] === "impact") tail[1] = "yx";
+  if (segments[0] === "machines" && tail[1] === "upgrade-history") tail[1] = "sjls";
   if (segments[0] === "machines" && tail[1] === "installation") tail[1] = "az";
   if (segments[0] === "machines" && tail[1] === "agent-upgrade") tail[1] = "sj";
   if (segments[0] === "machines" && tail[1] === "agent-identity") tail[1] = "sf";
   if (segments[0] === "machines" && tail[1] === "credentials") tail[1] = "pz";
+  if (segments[0] === "nodes" && tail[1] === "retry-apply") tail[1] = "cs";
   if (segments[0] === "nodes" && tail[1] === "publish") tail[1] = "fb";
   if (segments[0] === "nodes" && tail[1] === "revisions") tail[1] = "bb";
   if (segments[0] === "nodes" && tail[1] === "restore") tail[1] = "hf";
@@ -55,6 +59,7 @@ function wirePathname(path: string): string {
     tail[0] = "ks";
     tail[1] = rolePaths[tail[1]] ?? tail[1];
   }
+  if (segments[0] === "users" && tail[1] === "statement") tail[1] = "dz";
   if (segments[0] === "users" && tail[1] === "subscription") tail[1] = "dy";
 	if (segments[0] === "users" && tail[1] === "portal") tail[1] = "edu";
   return `/${resource}${tail.length ? `/${tail.join("/")}` : ""}`;

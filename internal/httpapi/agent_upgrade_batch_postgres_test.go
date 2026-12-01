@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -114,6 +115,10 @@ func TestAgentUpgradeBatchLifecyclePostgres(t *testing.T) {
 	if item := getItem("offline"); item.Status != "succeeded" || item.AgentVersion != "v2.1.0+verified" {
 		t.Fatal(item)
 	}
+	history, err := control.MachineUpgradeHistory(ctx, "offline")
+	if err != nil || len(history) != 2 || history[0].Previous || history[0].Status != "succeeded" || !history[1].Previous || history[1].TaskID != command.ID || history[1].AgentVersion != "v2.0.0" || history[1].Error != "升级超时" {
+		t.Fatalf("retry history: %+v, %v", history, err)
+	}
 	// An offline upgrade carried out elsewhere should not reinstall or issue a command.
 	heartbeat("pending", "v2.1.0")
 	if _, ok, err := control.ClaimMachineAgentUpgrade(ctx, "pending"); err != nil || ok {
@@ -224,4 +229,76 @@ func TestBatchSnapshotSharesCommandsAcrossPagesAndRejectsDowngradePostgres(t *te
 			t.Fatal(got)
 		}
 	}
+}
+
+func TestSingleUpgradeDowngradeAndRedeliveryPostgres(t *testing.T) {
+	s, pool, _ := consistencyPostgres(t)
+	ctx := context.Background()
+	const id = "delivery"
+	if _, err := pool.Exec(ctx, `INSERT INTO machines(id,name,status,last_heartbeat_at,agent_version) VALUES('delivery','Delivery','online',now(),'v2.0.15')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.RequestMachineAgentUpgrade(ctx, id, "v2.0.14"); !errors.Is(err, store.ErrAgentAlreadyNewer) {
+		t.Fatal(err)
+	}
+	if _, err := s.store.RequestMachineAgentUpgrade(ctx, id, "v2.0.15+build"); !errors.Is(err, store.ErrAgentAlreadyLatest) {
+		t.Fatal(err)
+	}
+	const target = "v2.0.16"
+	task, err := s.store.RequestMachineAgentUpgrade(ctx, id, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capable := json.RawMessage(`{"upgrade_redelivery":true}`)
+	beat := func(caps json.RawMessage) {
+		t.Helper()
+		if err := s.store.RecordMachineHeartbeat(ctx, domain.AgentMachine{ID: id}, "v2.0.15", "xray", caps, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(caps json.RawMessage, want bool) {
+		t.Helper()
+		cmd, ok, err := s.store.ClaimMachineAgentUpgrade(ctx, id, caps)
+		if err != nil || ok != want || ok && cmd.ID != task.ID {
+			t.Fatalf("got %v %v %v want %v", cmd, ok, err, want)
+		}
+	}
+	age := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE machines SET agent_upgrade_last_delivery_at=now()-interval '2 minutes' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(capable)
+	claim(capable, true)
+	claim(capable, false)
+	age()
+	claim(nil, false)
+	claim(json.RawMessage(`{"upgrade_redelivery":true,"pending_upgrade_task":42}`), false)
+	claim(capable, true)
+	age()
+	pending := json.RawMessage(`{"upgrade_redelivery":true,"pending_upgrade_task":"` + task.ID + `"}`)
+	beat(pending)
+	claim(pending, false)
+	claim(capable, false)
+	beat(capable)
+	claim(capable, true)
+	age()
+	claim(capable, false)
+	if _, err := s.store.ReportMachineAgentUpgrade(ctx, id, task.ID, "acknowledged", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	claim(capable, false)
+	if _, err := s.store.ReportMachineAgentUpgrade(ctx, id, task.ID, "failed", "", "fixture failure"); err != nil {
+		t.Fatal(err)
+	}
+	task, err = s.store.RequestMachineAgentUpgrade(ctx, id, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beat(nil)
+	claim(nil, true)
+	beat(capable)
+	age()
+	claim(capable, false)
 }

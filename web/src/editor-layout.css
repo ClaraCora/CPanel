@@ -115,3 +115,12 @@
   }
   .admin-console .settings-section-picker select { flex: 1; min-width: 0; min-height: 44px; }
 }
+
+.operations-detail { margin-block: 1rem; padding: 1rem 1.25rem; min-width: 0; }
+.operations-detail summary { cursor: pointer; font-weight: 600; }
+.operations-detail dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .5rem 1rem; margin-block: 1rem; }
+.operations-detail dd { margin: 0; overflow-wrap: anywhere; }
+.operations-detail h3 { margin-block: 1rem .5rem; }
+
+.impact-list { max-height: min(35vh, 18rem); overflow: auto; overflow-wrap: anywhere; }
+.impact-list a { display: inline-block; margin-inline-end: .5rem; }

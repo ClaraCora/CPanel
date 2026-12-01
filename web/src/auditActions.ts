@@ -17,6 +17,7 @@ export const auditActionLabels: Record<string, string> = {
   "node.create": "创建节点",
   "node.update": "编辑节点",
   "node.delete": "删除节点",
+  "node.retry_apply": "重试应用节点配置",
   "node.publish": "发布节点",
   "node.restore": "恢复节点版本",
   "access_group.create": "创建权限组",

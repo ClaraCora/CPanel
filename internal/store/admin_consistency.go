@@ -23,16 +23,11 @@ func (s *Store) ConfigureAdminMutation(ctx context.Context) error {
 
 // AcquireAdminConsistencyLocks must precede the optimistic target-row lock.
 // Store reference checks already take this advisory lock, so reversing the
-// order here would deadlock against a direct Store mutation. User/plan handlers
-// reconcile all users; lock them in telemetry's order before locking one target.
+// order here would deadlock against a direct Store mutation. Plan updates
+// acquire any required traffic locks only for accounts assigned to that plan.
 func (s *Store) AcquireAdminConsistencyLocks(ctx context.Context, resource string) error {
 	if _, err := s.pool.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cpanel:resource-consistency', 0))`); err != nil {
 		return err
-	}
-	if resource == "users" || resource == "plans" {
-		if err := lockAllTrafficUsers(ctx, s.pool); err != nil {
-			return err
-		}
 	}
 	if resource == "nodes" || resource == "route_policies" || resource == "outbounds" {
 		rows, err := s.pool.Query(ctx, `SELECT id FROM nodes ORDER BY agent_id FOR UPDATE`)

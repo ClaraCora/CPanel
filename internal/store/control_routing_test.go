@@ -159,14 +159,3 @@ func TestMergeAgentRoutingSettingsIncludesDefaultOutbound(t *testing.T) {
 		t.Fatalf("default outbound was not selected: %s", merged)
 	}
 }
-
-func TestOutboundUpdateAffectsNodeSpecs(t *testing.T) {
-	name := "display only"
-	settings := json.RawMessage(`{"servers":[{"address":"127.0.0.1","port":1080}]}`)
-	if outboundUpdateAffectsNodeSpecs(domain.OutboundUpdate{Name: &name}) {
-		t.Fatal("renaming an outbound should not replace every published node spec")
-	}
-	if !outboundUpdateAffectsNodeSpecs(domain.OutboundUpdate{Settings: &settings}) {
-		t.Fatal("changing outbound settings must replace published node specs")
-	}
-}

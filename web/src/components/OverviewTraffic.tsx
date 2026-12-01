@@ -43,7 +43,7 @@ export function OverviewTraffic({ data }: { data: Overview }) {
       label: "节点",
       icon: Boxes,
       total: data.nodes_total,
-      details: [{ label: "已发布", value: data.nodes_published }],
+      details: [{ label: "已发布", value: data.nodes_published }, { label: "已停用", value: data.nodes_disabled }],
     },
     {
       label: "订阅账号",

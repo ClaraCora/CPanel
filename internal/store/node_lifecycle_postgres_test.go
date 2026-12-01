@@ -77,16 +77,16 @@ func TestNodeNewDesiredRevisionClearsPreviousApplicationFailurePostgres(t *testi
 	// Policy and outbound edits must reset the same presentation state, without
 	// manufacturing an ACK or leaking a prior version's error into this one.
 	send("m_lifecycle_old", 3, "failed", "old route failure")
-	defaultTag := "block"
+	outbound, err := s.CreateOutbound(ctx, domain.Outbound{Name: "Bound upstream", Tag: "lifecycle-proxy", Protocol: "socks", Settings: json.RawMessage(`{"servers":[{"address":"old.example.test","port":1080}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultTag := outbound.Tag
 	if _, err := s.UpdateRoutePolicy(ctx, policy.ID, "a_lifecycle", domain.RoutePolicyUpdate{DefaultOutboundTag: &defaultTag}); err != nil {
 		t.Fatal(err)
 	}
 	checkPending(3, 4)
 	send("m_lifecycle_old", 4, "failed", "old outbound failure")
-	outbound, err := s.CreateOutbound(ctx, domain.Outbound{Name: "Unused", Tag: "lifecycle-proxy", Protocol: "socks", Settings: json.RawMessage(`{"servers":[{"address":"old.example.test","port":1080}]}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
 	settings := json.RawMessage(`{"servers":[{"address":"new.example.test","port":1080}]}`)
 	if _, err := s.UpdateOutbound(ctx, outbound.ID, domain.OutboundUpdate{Settings: &settings}); err != nil {
 		t.Fatal(err)

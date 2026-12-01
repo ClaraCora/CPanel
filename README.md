@@ -43,6 +43,8 @@ sudo CPANEL_ADMIN_PASSWORD='replace-with-a-strong-password' bash ./install.sh \
 sudo bash ./install.sh upgrade
 ```
 
+服务器页的「升级全部 Agent」按批次锁定 CPP 的完整构建版本。面板会在后台准备该版本的已验签离线包。支持自动切换的 Agent 优先从 GitHub 下载，网络超时后从其配置的 HTTPS 面板取包，使用本机信任的 CPP 公钥验签。校验通过才开始安装，健康检查失败会恢复旧 Agent 和 CLI。批次中的单机重试沿用原目标版本。
+
 安装完成后可通过以下命令管理服务：
 
 ```bash

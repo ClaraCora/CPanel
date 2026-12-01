@@ -19,6 +19,7 @@ func (s *Server) prefetchAgentRelease(next http.Handler) http.Handler {
 		batch := r.Method == http.MethodPost && parts[0] == "sjpc" && (len(parts) == 1 || (len(parts) == 5 && parts[2] == "fwq" && parts[4] == "cs"))
 		if list || upgrade || batch {
 			version := s.agentRelease.Latest(r.Context())
+			s.agentMirror.warm(version)
 			ctx := context.WithValue(r.Context(), prefetchedAgentReleaseKey{}, version)
 			r = r.WithContext(ctx)
 		}

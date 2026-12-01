@@ -30,6 +30,7 @@ type Server struct {
 	dummyPasswordHash string
 	secureBox         *securebox.Box
 	agentRelease      *agentReleaseResolver
+	agentMirror       *agentReleaseMirror
 	agentV2           *agentV2Service
 	telegramBot       TelegramBotService
 	loginRateMu       sync.Mutex
@@ -54,6 +55,7 @@ func New(cfg config.Config, dataStore *store.Store, box *securebox.Box, telegram
 	return &Server{
 		cfg: cfg, store: dataStore, dummyPasswordHash: dummy, secureBox: box,
 		agentRelease: newAgentReleaseResolver(nil, ""), agentV2: newAgentV2Service(dataStore, box),
+		agentMirror: newAgentReleaseMirror(cfg.AgentArtifactDir),
 		telegramBot: telegramBot, loginAttempts: make(map[string]loginAttempt),
 		ipLocation: iplocation.New(nil, ""), ipLocationLookups: make(map[string]time.Time),
 	}
@@ -69,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	router.Get("/ca/jk/ch", localHealth(s.handleLive))
 	router.Get("/ca/jk/jx", localHealth(s.handleReady))
 	router.Get("/ca/wj/{artifact}", s.handleAgentArtifact)
+	router.Get("/ca/wj/releases/{version}/{asset}", s.handleMirroredAgentArtifact)
 	router.Post("/ca/ht/hh", s.handleLogin)
 	router.Get("/ca/x/{token}", s.handleSubscription)
 	router.Post("/ca/edu/dl", s.handlePortalLogin)

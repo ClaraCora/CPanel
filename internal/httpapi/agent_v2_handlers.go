@@ -343,6 +343,7 @@ func (s *Server) handleAgentV2Heartbeat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if claimed {
+		s.agentMirror.warm(command.TargetVersion)
 		commands = append(commands, map[string]string{"bh": command.ID, "lx": command.Type, "bb": command.TargetVersion})
 	}
 	writeAgentV2(w, r, http.StatusOK, map[string]any{"js": true, "rw": commands})

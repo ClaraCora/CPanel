@@ -8,6 +8,15 @@ paths = ['''internal/platformclient/v2_credentials_test\.go$''']
 regexes = ['''0123456789abcdef0123456789abcdef''']
 
 [[allowlists]]
+description = "Fixed UUIDs of the two synthetic XBoard import test accounts"
+condition = "AND"
+paths = ['''(^|/)cmd/cpanel/import_xboard_postgres_test\.go$''']
+regexes = [
+  '''^2796354c-621c-4119-bd88-a6776cce99dc$''',
+  '''^7337f865-4005-4e10-8bd8-c0095e4582aa$''',
+]
+
+[[allowlists]]
 description = "Generated dependencies and compiled frontend output"
 paths = ['''(^|/)node_modules/''', '''^web/dist/''']
 

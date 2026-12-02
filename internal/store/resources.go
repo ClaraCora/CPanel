@@ -46,7 +46,7 @@ func (s *Store) Overview(ctx context.Context, rankingPeriod string) (domain.Over
 		return overview, err
 	}
 	overview.TrafficDay = currentDay.Format(time.DateOnly)
-	overview.TrafficWeek, err = s.listDailyTraffic(ctx, 7, &overview.TrafficDay)
+	overview.TrafficWeek, err = s.DailyTrafficWeek(ctx, overview.TrafficDay)
 	if err != nil {
 		return overview, err
 	}

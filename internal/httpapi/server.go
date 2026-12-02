@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 		ops.Post("/gj/xsmy", s.handleGenerateRealityCredentials)
 		ops.Get("/zl", s.handleOverview)
 		ops.Get("/zl/ll", s.handleDailyTrafficBreakdown)
+		ops.Get("/zl/ll/qs", s.handleDailyTrafficWeek)
 		ops.Get("/ls", s.handleHistoricalData)
 		ops.Get("/ls/dz", func(w http.ResponseWriter, r *http.Request) {
 			writeData(w, r, http.StatusOK, s.store.TrafficReconciliationStatus())

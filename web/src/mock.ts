@@ -68,11 +68,12 @@ export const demoOutbounds: Outbound[] = [
 ];
 
 const demoTrafficDay = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-const demoTrafficWeek = [0, 1, 2].map((offset) => ({
+const demoTrafficLedger = [0, 1, 2, 6, 9, 10, 13, 18].map((offset) => ({
   day: new Date(Date.parse(demoTrafficDay) - offset * 86_400_000).toISOString().slice(0, 10),
   upload_bytes: 1546188226560 / (2 ** offset),
   download_bytes: 5690821996544 / (2 ** offset),
 }));
+const demoTrafficWeek = demoTrafficLedger.slice(0, 4);
 export const demoOverview: Overview = { traffic_day: demoTrafficDay, traffic_week: demoTrafficWeek, machines_total: 3, machines_online: 2, machines_offline: 1, nodes_total: 4, nodes_published: 2, nodes_draft: 1, nodes_pending: 0, nodes_failed: 1, nodes_disabled: 0, admins_active: 1, users_active: 1284, friends_active: 28, traffic_today_bytes: 7237010223104, traffic_today_upload_bytes: 1546188226560, traffic_today_download_bytes: 5690821996544, node_traffic_ranking: [{ id: "nod_1042", name: "香港 VLESS 主入口", upload_bytes: 824633720832, download_bytes: 2748779069440, total_bytes: 3573412790272 }], user_traffic_ranking: [{ id: "usr_1001", name: "li.ming", upload_bytes: 5368709120, download_bytes: 7516192768, total_bytes: 12884901888 }] };
 
 export const demoHistory: HistoricalData = {
@@ -266,7 +267,7 @@ function demoDailyTraffic(path: string): DailyTrafficBreakdown {
   const page = Number(query.get("page")) || 1;
   const pageSize = Number(query.get("page_size")) || 15;
   const detailPage = Number(query.get("detail_page")) || 1;
-  const sample = demoTrafficWeek.find((row) => row.day === day);
+  const sample = demoTrafficLedger.find((row) => row.day === day);
   const amounts = (upload: number, download: number): TrafficAmounts => ({
     upload_bytes: upload, download_bytes: download, total_bytes: upload + download,
   });
@@ -341,6 +342,11 @@ corade-install --machine-id ${machineID} --control-url https://panel.example.inv
   }
 	if (method === "GET") {
 		if (cleanPath === "/overview/traffic") return demoDailyTraffic(path) as T;
+		if (cleanPath === "/overview/traffic/week") {
+			const endDay = new URLSearchParams(path.split("?")[1]).get("end_day") ?? "";
+			const startDay = new Date(Date.parse(endDay) - 6 * 86_400_000).toISOString().slice(0, 10);
+			return demoTrafficLedger.filter(({ day }) => day >= startDay && day <= endDay) as T;
+		}
 		if (cleanPath === "/users" && path.includes("?")) return demoUserPage(demoUsers,path) as T;
 		const viewMatch = path.match(/^\/history\?view=(traffic|machines|nodes|devices)/);
 		if (viewMatch) {

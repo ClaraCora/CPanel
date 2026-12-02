@@ -31,6 +31,7 @@ func TestDailyTrafficBreakdownMatchesOverviewPostgres(t *testing.T) {
 	}
 	day := time.Now().In(loc).AddDate(0, 0, -1)
 	date := day.Format(time.DateOnly)
+	historyDate := day.AddDate(0, 0, -28).Format(time.DateOnly)
 	for _, sql := range []string{
 		`INSERT INTO traffic_daily(day,user_id,node_id,upload_bytes,download_bytes) VALUES
 			($1::date,'usr_a','nod_a',10,20),($1::date,'usr_a','nod_b',30,40),
@@ -43,11 +44,33 @@ func TestDailyTrafficBreakdownMatchesOverviewPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, sql := range []string{
+		`INSERT INTO traffic_daily(day,user_id,node_id,upload_bytes,download_bytes) VALUES
+			($1::date,'usr_a','nod_a',10,20),($1::date,'usr_a','nod_b',30,40),
+			($1::date,'usr_b','nod_a',50,60),($1::date-6,'usr_a','nod_a',0,0),
+			($1::date-7,'usr_a','nod_a',900,900),($1::date+1,'usr_a','nod_a',900,900)`,
+		`INSERT INTO imported_user_traffic_daily(day,user_id,upload_bytes,download_bytes) VALUES($1,'usr_a',7,8)`,
+		`INSERT INTO imported_node_traffic_daily(day,node_id,upload_bytes,download_bytes) VALUES($1,'nod_b',9,12)`,
+	} {
+		if _, err := pool.Exec(ctx, sql, historyDate); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const route = "/ca/ht/zl/ll"
+	const weekRoute = route + "/qs"
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, route+"?day="+date+"&dimension=user", nil))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated access: %d", response.Code)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, weekRoute+"?end_day="+historyDate, nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated historical week: %d", response.Code)
+	}
+	invalidWeek := consistencyCall(handler, http.MethodGet, weekRoute+"?end_day=2026-02-30", "", "", "")
+	if invalidWeek.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid historical week: %d %s", invalidWeek.Code, invalidWeek.Body)
 	}
 
 	for _, query := range []string{
@@ -96,6 +119,14 @@ func TestDailyTrafficBreakdownMatchesOverviewPostgres(t *testing.T) {
 	if chart != amounts(97, 128) || len(overview.TrafficWeek) != 3 {
 		t.Fatalf("unexpected overview week: %+v", overview.TrafficWeek)
 	}
+	var historicalWeek []domain.DailyTraffic
+	get(weekRoute+"?end_day="+historyDate, &historicalWeek)
+	if len(historicalWeek) != 2 || historicalWeek[0].Day.Format(time.DateOnly) != historyDate ||
+		historicalWeek[1].Day.Format(time.DateOnly) != day.AddDate(0, 0, -34).Format(time.DateOnly) ||
+		amounts(historicalWeek[1].UploadBytes, historicalWeek[1].DownloadBytes) != amounts(0, 0) ||
+		amounts(historicalWeek[0].UploadBytes, historicalWeek[0].DownloadBytes) != chart {
+		t.Fatalf("unexpected historical week: %+v", historicalWeek)
+	}
 
 	for _, tc := range []struct {
 		dimension, parent, first, second string
@@ -104,35 +135,37 @@ func TestDailyTrafficBreakdownMatchesOverviewPostgres(t *testing.T) {
 		{"user", "usr_a", "nod_b", "nod_a", chart, amounts(7, 8)},
 		{"node", "nod_a", "usr_b", "usr_a", amounts(99, 132), amounts(9, 12)},
 	} {
-		t.Run(tc.dimension, func(t *testing.T) {
-			result := load(date, tc.dimension, "&parent="+tc.parent)
-			if result.Chart == nil || *result.Chart != chart || result.Dimension != tc.dimensionTotal ||
-				result.Imported != tc.imported || result.Total != 2 || len(result.Items) != 2 {
-				t.Fatalf("unexpected breakdown: %+v", result)
-			}
-			var up, down int64
-			for _, item := range result.Items {
-				up += item.UploadBytes
-				down += item.DownloadBytes
-			}
-			if amounts(up, down) != result.Dimension {
-				t.Fatalf("group sum %d/%d differs from %+v", up, down, result.Dimension)
-			}
-			if result.Details == nil || len(result.Details.Items) != 2 || result.Details.Items[0].ID != tc.first || result.Details.Items[1].ID != tc.second {
-				t.Fatalf("unexpected child rows: %+v", result.Details)
-			}
-			up, down = 0, 0
-			for _, item := range result.Details.Items {
-				up += item.UploadBytes
-				down += item.DownloadBytes
-			}
-			for _, item := range result.Items {
-				if item.ID == tc.parent && amounts(up+item.Imported.UploadBytes, down+item.Imported.DownloadBytes) !=
-					amounts(item.UploadBytes, item.DownloadBytes) {
-					t.Fatalf("child sum %d/%d and imported %+v differ from %+v", up, down, item.Imported, item)
+		for _, selectedDate := range []string{date, historyDate} {
+			t.Run(tc.dimension+"/"+selectedDate, func(t *testing.T) {
+				result := load(selectedDate, tc.dimension, "&parent="+tc.parent)
+				if result.Chart == nil || *result.Chart != chart || result.Dimension != tc.dimensionTotal ||
+					result.Imported != tc.imported || result.Total != 2 || len(result.Items) != 2 {
+					t.Fatalf("unexpected breakdown: %+v", result)
 				}
-			}
-		})
+				var up, down int64
+				for _, item := range result.Items {
+					up += item.UploadBytes
+					down += item.DownloadBytes
+				}
+				if amounts(up, down) != result.Dimension {
+					t.Fatalf("group sum %d/%d differs from %+v", up, down, result.Dimension)
+				}
+				if result.Details == nil || len(result.Details.Items) != 2 || result.Details.Items[0].ID != tc.first || result.Details.Items[1].ID != tc.second {
+					t.Fatalf("unexpected child rows: %+v", result.Details)
+				}
+				up, down = 0, 0
+				for _, item := range result.Details.Items {
+					up += item.UploadBytes
+					down += item.DownloadBytes
+				}
+				for _, item := range result.Items {
+					if item.ID == tc.parent && amounts(up+item.Imported.UploadBytes, down+item.Imported.DownloadBytes) !=
+						amounts(item.UploadBytes, item.DownloadBytes) {
+						t.Fatalf("child sum %d/%d and imported %+v differ from %+v", up, down, item.Imported, item)
+					}
+				}
+			})
+		}
 	}
 
 	paged := load(date, "node", "&parent=nod_a&page_size=1&detail_page=2")

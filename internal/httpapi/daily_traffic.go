@@ -9,11 +9,29 @@ import (
 	"unicode/utf8"
 )
 
+func validTrafficDate(day string) bool {
+	date, err := time.Parse(time.DateOnly, day)
+	return err == nil && date.Year() >= 1 && date.Format(time.DateOnly) == day
+}
+
+func (s *Server) handleDailyTrafficWeek(w http.ResponseWriter, r *http.Request) {
+	day := r.URL.Query().Get("end_day")
+	if !validTrafficDate(day) {
+		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "流量日期无效", nil)
+		return
+	}
+	samples, err := s.store.DailyTrafficWeek(r.Context(), day)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	writeData(w, r, http.StatusOK, samples)
+}
+
 func (s *Server) handleDailyTrafficBreakdown(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	day, dimension, parent := query.Get("day"), query.Get("dimension"), query.Get("parent")
-	date, dateErr := time.Parse(time.DateOnly, day)
-	if dateErr != nil || date.Year() < 1 || date.Format(time.DateOnly) != day {
+	if !validTrafficDate(day) {
 		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "流量日期无效", nil)
 		return
 	}

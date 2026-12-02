@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, Boxes, CalendarDays, ChevronDown, Server, UsersRound } from "lucide-react";
+import { ArrowDown, ArrowUp, Boxes, ChevronDown, Server, UsersRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useResource } from "../hooks";
-import type { DailyTrafficBreakdown, Overview } from "../types";
+import type { DailyTraffic, DailyTrafficBreakdown, Overview } from "../types";
 import { DailyTrafficDetails, type TrafficDetailSelection } from "./DailyTrafficDetails";
 import { Button, formatBytes } from "./ui";
 
@@ -74,21 +74,39 @@ export function OverviewTraffic({ data }: { data: Overview }) {
   );
 }
 
+const firstTrafficDate = "0001-01-01";
+
+function trafficDates(endDay: string | undefined) {
+  if (!endDay) return [];
+  const end = Date.parse(`${endDay}T00:00:00Z`);
+  if (!Number.isFinite(end)) return [];
+  return Array.from({ length: 7 }, (_, index) =>
+    new Date(end - (6 - index) * 86_400_000).toISOString().slice(0, 10)
+  ).filter((day) => day >= firstTrafficDate);
+}
+
 function TrafficReport({ data }: { data: Overview }) {
   const trafficDay = data.traffic_day?.slice(0, 10);
   const detailsID = useId();
+  const dateErrorID = useId();
+  const dateInput = useRef<HTMLInputElement>(null);
   const [selectedDay, setSelectedDay] = useState("");
+  const [windowEnd, setWindowEnd] = useState("");
+  const [draftDate, setDraftDate] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState<TrafficDetailSelection>({ dimension: "user", page: 1, parent: "", detailPage: 1 });
 
-  const end = trafficDay ? Date.parse(`${trafficDay}T00:00:00Z`) : NaN;
-  const dates = Number.isFinite(end) ? Array.from({ length: 7 }, (_, index) =>
-    new Date(end - (6 - index) * 86_400_000).toISOString().slice(0, 10)) : [];
-  const shownDate = dates.includes(selectedDay) ? selectedDay : dates.at(-1);
+  const recentDates = trafficDates(trafficDay);
+  const shownDate = selectedDay || recentDates.at(-1);
+  // Keep a selected date available if the current seven-day window advances.
+  const historicalEnd = windowEnd || (selectedDay && !recentDates.includes(selectedDay) ? selectedDay : "");
+  const dates = historicalEnd ? trafficDates(historicalEnd) : recentDates;
+  const weekPath = historicalEnd ? `/overview/traffic/week?end_day=${historicalEnd}` : null;
+  const week = useResource<DailyTraffic[]>(weekPath, []);
+  const weekReady = !weekPath || week.lastSuccessPath === weekPath;
+  const weekError = weekPath && !week.loading ? week.error : "";
   const today = shownDate !== undefined && shownDate === trafficDay;
-  const activeSelection = selectedDay && selectedDay !== shownDate
-    ? { ...selection, page: 1, parent: "", detailPage: 1 } : selection;
-  const { dimension, page, parent, detailPage } = activeSelection;
+  const { dimension, page, parent, detailPage } = selection;
   const baseQuery = shownDate ? `/overview/traffic?day=${shownDate}&dimension=${dimension}&page=${page}&page_size=15` : null;
   const path = open && baseQuery ? `${baseQuery}${parent ? `&parent=${encodeURIComponent(parent)}&detail_page=${detailPage}` : ""}` : null;
   const details = useResource<DailyTrafficBreakdown | null>(path, null, today ? 60_000 : 0);
@@ -97,7 +115,8 @@ function TrafficReport({ data }: { data: Overview }) {
     details.lastSuccessPath === baseQuery || details.lastSuccessPath?.startsWith(`${baseQuery}&`)
   );
   const snapshot = details.data && details.data.day === shownDate ? details.data : undefined;
-  const samples = new Map(data.traffic_week?.map((row) => [row.day.slice(0, 10), row]));
+  const weekSamples = weekPath ? (weekReady ? week.data : []) : data.traffic_week;
+  const samples = new Map(weekSamples?.map((row) => [row.day.slice(0, 10), row]));
   // Show the selected bar and its breakdown using the same ledger snapshot.
   if (open && snapshot) {
     if (snapshot.chart) samples.set(snapshot.day, { day: snapshot.day, ...snapshot.chart });
@@ -112,33 +131,78 @@ function TrafficReport({ data }: { data: Overview }) {
   const upload = showOverviewToday ? data.traffic_today_upload_bytes : sample?.upload_bytes;
   const download = showOverviewToday ? data.traffic_today_download_bytes : sample?.download_bytes;
   const total = showOverviewToday ? data.traffic_today_bytes : sample && sample.upload_bytes + sample.download_bytes;
+  const unavailableTotal = weekReady || (open && snapshot)
+    ? "无采样"
+    : weekError ? "暂不可用" : "加载中…";
   const peak = Math.max(0, ...days.map((day) => day.total));
+
+  function resetDetails() {
+    setSelection((previous) => ({ ...previous, page: 1, parent: "", detailPage: 1 }));
+  }
+
+  function selectDate(day: string) {
+    if (day !== shownDate) resetDetails();
+    setDraftDate(null);
+    setSelectedDay(day);
+    setOpen(true);
+  }
+
   return (
     <div className="traffic-report">
       <header className="traffic-report__header">
         <h2>每日流量</h2>
         <div className="traffic-report__actions">
-          <span className="traffic-report__date">
-            <CalendarDays size={15} aria-hidden="true" />
-            {shownDate ? <time dateTime={shownDate}>{shownDate}</time> : "今日"}
-          </span>
-          {shownDate && (
+          {shownDate && <>
+            <label className="traffic-report__date">
+              <span>流量日期</span>
+              <input
+                ref={dateInput}
+                type="date"
+                value={draftDate ?? shownDate}
+                min={firstTrafficDate}
+                max={trafficDay}
+                aria-invalid={draftDate ? true : undefined}
+                aria-describedby={draftDate ? dateErrorID : undefined}
+                onChange={(event) => {
+                  const { value, validity } = event.currentTarget;
+                  if (!value || !validity.valid) {
+                    setDraftDate(value);
+                    return;
+                  }
+                  setWindowEnd(recentDates.includes(value) ? "" : value);
+                  selectDate(value);
+                }}
+                onBlur={() => {
+                  if (draftDate === "") setDraftDate(null);
+                }}
+              />
+            </label>
+            {(historicalEnd || !today) && (
+              <Button variant="ghost" onClick={() => {
+                setWindowEnd("");
+                setSelectedDay("");
+                setDraftDate(null);
+                resetDetails();
+                setOpen(false);
+                dateInput.current?.focus();
+              }}>
+                返回近七天
+              </Button>
+            )}
             <Button aria-expanded={open} aria-controls={open ? detailsID : undefined} onClick={() => {
-              if (!open) {
-                setSelectedDay(shownDate);
-                setSelection(activeSelection);
-              }
-              setOpen(!open);
+              if (open) setOpen(false);
+              else selectDate(shownDate);
             }}>
               {open ? "收起明细" : "查看明细"}
             </Button>
-          )}
+          </>}
         </div>
       </header>
+      {draftDate && <p id={dateErrorID} className="traffic-report__date-error" role="alert">请选择 {trafficDay} 或更早的有效日期。</p>}
       <dl className="traffic-report__summary" aria-live="polite">
         <div className="traffic-report__total">
           <dt>合计流量</dt>
-          <dd>{total === undefined ? "无采样" : formatBytes(total)}</dd>
+          <dd>{total === undefined ? unavailableTotal : formatBytes(total)}</dd>
         </div>
         <div className="traffic-report__transfer">
           <div className="traffic-report__upload">
@@ -151,8 +215,17 @@ function TrafficReport({ data }: { data: Overview }) {
           </div>
         </div>
       </dl>
-      {days.length > 0 ? (
-        <figure className="traffic-chart" aria-label="近七日上传与下载流量">
+      {!weekReady ? (
+        <div className="traffic-chart__pending">
+          {weekError ? <>
+            <p role="alert">历史图表加载失败。{weekError}</p>
+            <Button onClick={() => void week.reload()}>重试图表</Button>
+          </> : <p role="status">正在加载历史图表…</p>}
+        </div>
+      ) : days.length > 0 ? (
+        <figure className="traffic-chart" aria-label={historicalEnd
+          ? `${dates[0]} 至 ${historicalEnd} 上传与下载流量`
+          : "近七日上传与下载流量"}>
           <div className="traffic-chart__axis" aria-hidden="true">
             <span>{peak > 0 && formatBytes(peak)}</span>
             <span>{peak >= 2 && formatBytes(peak / 2)}</span>
@@ -172,11 +245,7 @@ function TrafficReport({ data }: { data: Overview }) {
                   aria-label={label}
                   title={label}
                   aria-controls={open ? detailsID : undefined}
-                  onClick={() => {
-                    if (day !== shownDate) setSelection((previous) => ({ ...previous, page: 1, parent: "", detailPage: 1 }));
-                    setSelectedDay(day);
-                    setOpen(true);
-                  }}
+                  onClick={() => selectDate(day)}
                 >
                   <span className="traffic-chart__plot" aria-hidden="true">
                     {sample && total > 0 ? (
@@ -202,7 +271,7 @@ function TrafficReport({ data }: { data: Overview }) {
         id={detailsID}
         day={shownDate}
         today={today}
-        selection={activeSelection}
+        selection={selection}
         update={(next) => {
           setSelectedDay(shownDate);
           setSelection(next);

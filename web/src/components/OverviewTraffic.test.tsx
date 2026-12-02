@@ -81,4 +81,68 @@ describe("daily traffic breakdown", () => {
     expect(screen.getByRole("region", { name: `${earlier} 流量明细` })).toBeTruthy();
     expect(get.mock.calls[2][0]).toContain(`day=${earlier}`);
   });
+
+  it("selects an older week, reconciles the selected bar, and keeps the dimension across days", async () => {
+    const historical = "2026-10-31";
+    const otherDay = "2026-10-25";
+    const get = vi.spyOn(api, "get").mockImplementation(async (path) => {
+      const query = new URLSearchParams(path.split("?")[1]);
+      if (query.get("end_day") === historical) {
+        return [{ day: historical, ...amounts(4, 6) }, { day: otherDay, ...amounts(0, 0) }];
+      }
+      const result = query.get("dimension") === "node" ? byNode : byUser;
+      if (query.get("day") === otherDay) {
+        return { ...result, day: otherDay, chart: amounts(0, 0), dimension_total: amounts(0, 0), imported: amounts(0, 0), items: [], total: 0 };
+      }
+      return { ...result, day: historical };
+    });
+    render(<OverviewTraffic data={overview} />);
+    const dateInput = screen.getByLabelText<HTMLInputElement>("流量日期");
+    expect(dateInput.value).toBe(recent);
+    expect(dateInput.max).toBe(recent);
+    expect(within(screen.getByRole("figure", { name: "近七日上传与下载流量" })).getAllByRole("button")).toHaveLength(7);
+
+    fireEvent.change(dateInput, { target: { value: "2026-11-26" } });
+    expect(screen.getByRole("alert").textContent).toContain("或更早");
+    expect(get).not.toHaveBeenCalled();
+    fireEvent.change(dateInput, { target: { value: historical } });
+    const week = await screen.findByRole("figure", { name: `${otherDay} 至 ${historical} 上传与下载流量` });
+    await screen.findByRole("table", { name: "按用户统计的当日流量" });
+    expect(within(week).getByRole("button", { name: `${historical} 上传 50 B，下载 100 B` }).getAttribute("aria-pressed")).toBe("true");
+    expect(get.mock.calls.filter(([path]) => path.includes("/week?"))).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "按节点" }));
+    const nodeTable = await screen.findByRole("table", { name: "按节点统计的当日流量" });
+    fireEvent.click(within(nodeTable).getByRole("button", { name: "查看 东京节点 使用此节点的用户" }));
+    fireEvent.click(within(week).getByRole("button", { name: `${otherDay} 上传 0 B，下载 0 B` }));
+    expect(dateInput.value).toBe(otherDay);
+    expect(get.mock.calls.at(-1)?.[0]).toBe(`/overview/traffic?day=${otherDay}&dimension=node&page=1&page_size=15`);
+    expect(get.mock.calls.filter(([path]) => path.includes("/week?"))).toHaveLength(1);
+    await screen.findByText("这一天暂无节点流量记录。");
+
+    fireEvent.click(screen.getByRole("button", { name: "返回近七天" }));
+    expect(dateInput.value).toBe(recent);
+    expect(document.activeElement).toBe(dateInput);
+    expect(screen.getByRole("figure", { name: "近七日上传与下载流量" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /流量明细/ })).toBeNull();
+  });
+
+  it("retries a historical chart independently and never shows pending days as unsampled", async () => {
+    const historical = "2026-10-31";
+    let rejectWeek!: (reason: Error) => void;
+    const get = vi.spyOn(api, "get").mockImplementation((path) => {
+      if (!path.includes("/week?")) return Promise.resolve({ ...byUser, day: historical });
+      return new Promise((_, reject) => { rejectWeek = reject; });
+    });
+    render(<OverviewTraffic data={overview} />);
+    fireEvent.change(screen.getByLabelText("流量日期"), { target: { value: historical } });
+    expect(screen.getByText("正在加载历史图表…").getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("figure")).toBeNull();
+    await screen.findByRole("table", { name: "按用户统计的当日流量" });
+    await act(async () => rejectWeek(new Error("超时")));
+    expect(screen.getByRole("alert").textContent).toContain("历史图表加载失败");
+    get.mockResolvedValueOnce([{ day: historical, ...chart }]);
+    fireEvent.click(screen.getByRole("button", { name: "重试图表" }));
+    expect(await screen.findByRole("figure")).toBeTruthy();
+  });
 });

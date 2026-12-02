@@ -38,6 +38,10 @@ func (s *Store) HistoricalData(ctx context.Context) (domain.HistoricalData, erro
 	return result, err
 }
 
+func (s *Store) DailyTrafficWeek(ctx context.Context, endDay string) ([]domain.DailyTraffic, error) {
+	return s.listDailyTraffic(ctx, 7, &endDay)
+}
+
 func (s *Store) listDailyTraffic(ctx context.Context, days int, endDay *string) ([]domain.DailyTraffic, error) {
 	rows, err := s.pool.Query(ctx, `WITH combined AS (
 		SELECT day,upload_bytes,download_bytes FROM traffic_daily

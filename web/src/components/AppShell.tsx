@@ -94,6 +94,7 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
   const [mobileOpen, setMobileOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
+  const mainContent = useRef<HTMLElement>(null);
   const request = useGuardedAction();
   const toast = useToast();
 
@@ -141,7 +142,11 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
   }
 
   return <div className="admin-shell">
-    <a className="skip-link" href="#main-content">跳到主要内容</a>
+    <a className="skip-link" href="#main-content" onClick={(event) => {
+      event.preventDefault();
+      mainContent.current?.focus({ preventScroll: true });
+      mainContent.current?.scrollIntoView({ block: "start" });
+    }}>跳到主要内容</a>
     <header className="admin-header">
       <div className="admin-header__inner">
         <button ref={menuButton} type="button" className="icon-button admin-menu-toggle" aria-label="打开导航" aria-haspopup="dialog" aria-expanded={mobileOpen} aria-controls={mobileOpen ? "admin-mobile-navigation" : undefined} onClick={() => { menuButton.current?.focus({ preventScroll: true }); setMobileOpen(true); }}><Menu size={20} aria-hidden="true" /></button>
@@ -165,7 +170,7 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
         <NavigationLinks location={location} expanded={expanded} toggle={toggle} onNavigate={() => setMobileOpen(false)} />
       </nav>
     </DetailDialog>
-    <main className="admin-main" id="main-content">
+    <main ref={mainContent} className="admin-main" id="main-content" tabIndex={-1}>
       {demo && <div className="admin-demo-banner"><Network size={15} aria-hidden="true" /><span>当前使用演示数据，操作不会写入数据库。</span></div>}
       {children}
     </main>

@@ -62,11 +62,11 @@
 .admin-console .editor-review .form-section__heading,
 .admin-console .settings-review .settings-content > header {
   grid-column: 1; padding: 7px 0 12px; margin: 0;
-  border-bottom: 2px solid var(--border-strong); background: transparent;
+  border-bottom: 1px solid var(--border); background: transparent;
 }
 .admin-console .editor-review .form-section__heading h2,
 .admin-console .settings-review .settings-content header h2,
-.admin-console .editor-summary > h2 { font: 700 23px/1.45 var(--font-ui); }
+.admin-console .editor-summary > h2 { font: 700 1.25rem/1.4 var(--font-ui); }
 .admin-console .editor-review .form-section > .form-grid,
 .admin-console .settings-review .settings-form { grid-template-columns: minmax(0,1fr); gap: 0; padding: 0; }
 .admin-console .settings-review .settings-content > :is(.settings-form,.account-settings) { grid-column: 1; grid-row: 2; min-width: 0; }
@@ -107,6 +107,12 @@
   .admin-console .editor-review .form-section > .form-grid > [data-field-key] > .field:not([role=group]),
   .admin-console .settings-review .field { display: flex; flex-direction: column; align-items: stretch; }
   .admin-console .editor-review .editor-section-nav button { min-height: 44px; }
+  .admin-console .admin-node-editor .editor-section-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .admin-console .admin-node-editor .editor-section-nav button { min-height: 44px; }
   .admin-console .settings-review .settings-nav { margin-bottom: 0; }
   .admin-console .settings-review .settings-nav button { display: none; }
   .admin-console .settings-section-picker {

@@ -65,7 +65,7 @@ export function OverviewPage() {
   const hasLoaded = lastSuccessPath !== null;
   const shownPeriod = rankingPeriods.find((item) => lastSuccessPath === `/overview?period=${item.value}`) ?? period;
   return (
-    <div className="page">
+    <div className="page overview-page">
       <PageHeader
         title="运行总览"
         description="服务器、节点与订阅账号的当前状态"
@@ -144,9 +144,9 @@ export function OverviewPage() {
 
 function OverviewAttention({ data }: { data: Overview }) {
   const attention = [
-    { count: data.nodes_failed, status: "error", text: "个节点异常", hint: "查看节点及当前配置应用错误" },
-    { count: data.nodes_pending, status: "pending", text: "个节点等待应用", hint: "查看 Agent 回执和已应用版本" },
-    { count: data.nodes_draft, status: "draft", text: "个节点待发布", hint: "查看待发布的草稿" },
+    { count: data.nodes_failed, status: "error", text: "个节点异常" },
+    { count: data.nodes_pending, status: "pending", text: "个节点等待应用" },
+    { count: data.nodes_draft, status: "draft", text: "个节点待发布" },
   ].filter((item) => item.count > 0);
   if (!data.machines_offline && attention.length === 0) {
     const hasResources = data.machines_total > 0 || data.nodes_total > 0;
@@ -158,14 +158,14 @@ function OverviewAttention({ data }: { data: Overview }) {
   return <section className="overview-attention" aria-labelledby="overview-attention-title">
     <h2 id="overview-attention-title">需要关注</h2>
     <div className="attention-list">
-      {data.machines_offline > 0 && <Link to="/machines?status=offline" className="attention-row">
-        <AlertTriangle size={18} className="text-danger" aria-hidden="true" />
-        <div><strong>{data.machines_offline} 台服务器离线</strong><span>查看离线服务器和最后心跳</span></div>
+      {data.machines_offline > 0 && <Link to="/machines?status=offline" className="attention-row" data-tone="danger">
+        <span className="attention-row__icon"><AlertTriangle size={15} aria-hidden="true" /></span>
+        <strong>{data.machines_offline} 台服务器离线</strong>
         <ArrowRight size={16} aria-hidden="true" />
       </Link>}
-      {attention.map((item) => <Link key={item.status} to={`/nodes?status=${item.status}`} className="attention-row">
-        <Boxes size={18} className={item.status === "error" ? "text-danger" : "text-warning"} aria-hidden="true" />
-        <div><strong>{item.count} {item.text}</strong><span>{item.hint}</span></div>
+      {attention.map((item) => <Link key={item.status} to={`/nodes?status=${item.status}`} className="attention-row" data-tone={item.status === "error" ? "danger" : "warning"}>
+        <span className="attention-row__icon"><Boxes size={15} aria-hidden="true" /></span>
+        <strong>{item.count} {item.text}</strong>
         <ArrowRight size={16} aria-hidden="true" />
       </Link>)}
     </div>

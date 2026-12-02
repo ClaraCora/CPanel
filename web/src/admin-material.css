@@ -69,7 +69,7 @@
   color: var(--accent);
   background-color: var(--active);
   background-image: var(--glass-sheen);
-  box-shadow: var(--glass-highlight), inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 3px 0 var(--accent);
 }
 .admin-console :is(.admin-brand__mark, .button--primary:not(:disabled), .button--danger:not(:disabled)) {
   background-image: var(--glass-button-sheen);
@@ -281,8 +281,7 @@
   .table-surface:not(.clear-list .table-surface), .operation-stack > .settings-content,
   .editor-workspace .form-section, .editor-workspace .editor-section-nav, .editor-summary,
   .node-picker, .missing-page
-),
-[data-console-layout="B"] .admin-console .page-header {
+) {
   border-radius: var(--radius-card);
 }
 .admin-console[data-admin-theme] .editor-workspace .form-section__heading {

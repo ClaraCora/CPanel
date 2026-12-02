@@ -177,6 +177,12 @@ function TrafficReport({ data }: { data: Overview }) {
                 }}
               />
             </label>
+            <Button aria-expanded={open} aria-controls={open ? detailsID : undefined} onClick={() => {
+              if (open) setOpen(false);
+              else selectDate(shownDate);
+            }}>
+              {open ? "收起明细" : "查看明细"}
+            </Button>
             {(historicalEnd || !today) && (
               <Button variant="ghost" onClick={() => {
                 setWindowEnd("");
@@ -189,12 +195,6 @@ function TrafficReport({ data }: { data: Overview }) {
                 返回近七天
               </Button>
             )}
-            <Button aria-expanded={open} aria-controls={open ? detailsID : undefined} onClick={() => {
-              if (open) setOpen(false);
-              else selectDate(shownDate);
-            }}>
-              {open ? "收起明细" : "查看明细"}
-            </Button>
           </>}
         </div>
       </header>

@@ -1,8 +1,10 @@
 import { ArrowDown, ArrowUp, Boxes, CalendarDays, ChevronDown, Server, UsersRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useState } from "react";
-import type { Overview } from "../types";
-import { formatBytes } from "./ui";
+import { useId, useState } from "react";
+import { useResource } from "../hooks";
+import type { DailyTrafficBreakdown, Overview } from "../types";
+import { DailyTrafficDetails, type TrafficDetailSelection } from "./DailyTrafficDetails";
+import { Button, formatBytes } from "./ui";
 
 type OverviewMetric = {
   label: string;
@@ -13,21 +15,6 @@ type OverviewMetric = {
 };
 
 export function OverviewTraffic({ data }: { data: Overview }) {
-  const trafficDay = data.traffic_day?.slice(0, 10);
-  const end = trafficDay ? Date.parse(`${trafficDay}T00:00:00Z`) : NaN;
-  const samples = new Map(data.traffic_week?.map((row) => [row.day.slice(0, 10), row]));
-  const days = Number.isFinite(end) ? Array.from({ length: 7 }, (_, i) => {
-    const day = new Date(end - (6 - i) * 86_400_000).toISOString().slice(0, 10);
-    const sample = samples.get(day);
-    return { day, sample, total: sample ? sample.upload_bytes + sample.download_bytes : 0 };
-  }) : [];
-  const [selectedDay, setSelectedDay] = useState("");
-  const selected = days.find(({ day }) => day === selectedDay && day !== trafficDay);
-  const shownDate = selected?.day ?? trafficDay;
-  const upload = selected ? selected.sample?.upload_bytes : data.traffic_today_upload_bytes;
-  const download = selected ? selected.sample?.download_bytes : data.traffic_today_download_bytes;
-  const total = selected ? selected.sample && selected.total : data.traffic_today_bytes;
-  const peak = Math.max(0, ...days.map(({ total }) => total));
   const metrics: OverviewMetric[] = [
     {
       label: "服务器",
@@ -59,73 +46,7 @@ export function OverviewTraffic({ data }: { data: Overview }) {
 
   return (
     <section className="overview-report" aria-label="流量与运行指标">
-      <div className="traffic-report">
-        <header className="traffic-report__header">
-          <h2>每日流量</h2>
-          <span className="traffic-report__date">
-            <CalendarDays size={15} aria-hidden="true" />
-            {shownDate ? <time dateTime={shownDate}>{shownDate}</time> : "今日"}
-          </span>
-        </header>
-        <dl className="traffic-report__summary" aria-live="polite">
-          <div className="traffic-report__total">
-            <dt>合计流量</dt>
-            <dd>{total === undefined ? "无采样" : formatBytes(total)}</dd>
-          </div>
-          <div className="traffic-report__transfer">
-            <div className="traffic-report__upload">
-              <dt><ArrowUp size={14} aria-hidden="true" />{selected ? "上传" : "今日上传"}</dt>
-              <dd>{upload === undefined ? "—" : formatBytes(upload)}</dd>
-            </div>
-            <div className="traffic-report__download">
-              <dt><ArrowDown size={14} aria-hidden="true" />{selected ? "下载" : "今日下载"}</dt>
-              <dd>{download === undefined ? "—" : formatBytes(download)}</dd>
-            </div>
-          </div>
-        </dl>
-        {days.length > 0 ? (
-          <figure className="traffic-chart" aria-label="近七日上传与下载流量">
-            <div className="traffic-chart__axis" aria-hidden="true">
-              <span>{peak > 0 && formatBytes(peak)}</span>
-              <span>{peak >= 2 && formatBytes(peak / 2)}</span>
-              <span>0 B</span>
-            </div>
-            <div className="traffic-chart__days">
-              {days.map(({ day, total, sample }) => {
-                const label = sample
-                  ? `${day} 上传 ${formatBytes(sample.upload_bytes)}，下载 ${formatBytes(sample.download_bytes)}`
-                  : `${day} 无采样`;
-                return (
-                  <button
-                    type="button"
-                    className="traffic-chart__day"
-                    key={day}
-                    aria-pressed={day === shownDate}
-                    aria-label={label}
-                    title={label}
-                    onClick={() => setSelectedDay(day)}
-                  >
-                    <span className="traffic-chart__plot" aria-hidden="true">
-                      {sample && total > 0 ? (
-                        <span className="traffic-chart__stack" style={{ height: `${100 * total / peak}%` }}>
-                          <i style={{ flexGrow: sample.upload_bytes }} />
-                          <i style={{ flexGrow: sample.download_bytes }} />
-                        </span>
-                      ) : <span className="traffic-chart__empty-mark">{sample ? "0" : "—"}</span>}
-                    </span>
-                    <span className="traffic-chart__date">{Number(day.slice(5, 7))}/{Number(day.slice(8, 10))}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <figcaption className="traffic-chart__legend">
-              <span className="traffic-report__upload">上传</span>
-              <span className="traffic-report__download">下载</span>
-              <span>— 无采样</span>
-            </figcaption>
-          </figure>
-        ) : <p className="traffic-chart__empty">暂无近七日流量数据</p>}
-      </div>
+      <TrafficReport data={data} />
       <div className="overview-index">
         <h2>运行指标</h2>
         <div className="overview-index__rows">
@@ -150,5 +71,148 @@ export function OverviewTraffic({ data }: { data: Overview }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function TrafficReport({ data }: { data: Overview }) {
+  const trafficDay = data.traffic_day?.slice(0, 10);
+  const detailsID = useId();
+  const [selectedDay, setSelectedDay] = useState("");
+  const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState<TrafficDetailSelection>({ dimension: "user", page: 1, parent: "", detailPage: 1 });
+
+  const end = trafficDay ? Date.parse(`${trafficDay}T00:00:00Z`) : NaN;
+  const dates = Number.isFinite(end) ? Array.from({ length: 7 }, (_, index) =>
+    new Date(end - (6 - index) * 86_400_000).toISOString().slice(0, 10)) : [];
+  const shownDate = dates.includes(selectedDay) ? selectedDay : dates.at(-1);
+  const today = shownDate !== undefined && shownDate === trafficDay;
+  const activeSelection = selectedDay && selectedDay !== shownDate
+    ? { ...selection, page: 1, parent: "", detailPage: 1 } : selection;
+  const { dimension, page, parent, detailPage } = activeSelection;
+  const baseQuery = shownDate ? `/overview/traffic?day=${shownDate}&dimension=${dimension}&page=${page}&page_size=15` : null;
+  const path = open && baseQuery ? `${baseQuery}${parent ? `&parent=${encodeURIComponent(parent)}&detail_page=${detailPage}` : ""}` : null;
+  const details = useResource<DailyTrafficBreakdown | null>(path, null, today ? 60_000 : 0);
+  const sameRequest = path !== null && details.lastSuccessPath === path;
+  const samePage = baseQuery !== null && (
+    details.lastSuccessPath === baseQuery || details.lastSuccessPath?.startsWith(`${baseQuery}&`)
+  );
+  const snapshot = details.data && details.data.day === shownDate ? details.data : undefined;
+  const samples = new Map(data.traffic_week?.map((row) => [row.day.slice(0, 10), row]));
+  // Show the selected bar and its breakdown using the same ledger snapshot.
+  if (open && snapshot) {
+    if (snapshot.chart) samples.set(snapshot.day, { day: snapshot.day, ...snapshot.chart });
+    else samples.delete(snapshot.day);
+  }
+  const days = dates.map((day) => {
+    const sample = samples.get(day);
+    return { day, sample, total: sample ? sample.upload_bytes + sample.download_bytes : 0 };
+  });
+  const sample = shownDate ? samples.get(shownDate) : undefined;
+  const showOverviewToday = today && !(open && snapshot);
+  const upload = showOverviewToday ? data.traffic_today_upload_bytes : sample?.upload_bytes;
+  const download = showOverviewToday ? data.traffic_today_download_bytes : sample?.download_bytes;
+  const total = showOverviewToday ? data.traffic_today_bytes : sample && sample.upload_bytes + sample.download_bytes;
+  const peak = Math.max(0, ...days.map((day) => day.total));
+  return (
+    <div className="traffic-report">
+      <header className="traffic-report__header">
+        <h2>每日流量</h2>
+        <div className="traffic-report__actions">
+          <span className="traffic-report__date">
+            <CalendarDays size={15} aria-hidden="true" />
+            {shownDate ? <time dateTime={shownDate}>{shownDate}</time> : "今日"}
+          </span>
+          {shownDate && (
+            <Button aria-expanded={open} aria-controls={open ? detailsID : undefined} onClick={() => {
+              if (!open) {
+                setSelectedDay(shownDate);
+                setSelection(activeSelection);
+              }
+              setOpen(!open);
+            }}>
+              {open ? "收起明细" : "查看明细"}
+            </Button>
+          )}
+        </div>
+      </header>
+      <dl className="traffic-report__summary" aria-live="polite">
+        <div className="traffic-report__total">
+          <dt>合计流量</dt>
+          <dd>{total === undefined ? "无采样" : formatBytes(total)}</dd>
+        </div>
+        <div className="traffic-report__transfer">
+          <div className="traffic-report__upload">
+            <dt><ArrowUp size={14} aria-hidden="true" />{today ? "今日上传" : "上传"}</dt>
+            <dd>{upload === undefined ? "—" : formatBytes(upload)}</dd>
+          </div>
+          <div className="traffic-report__download">
+            <dt><ArrowDown size={14} aria-hidden="true" />{today ? "今日下载" : "下载"}</dt>
+            <dd>{download === undefined ? "—" : formatBytes(download)}</dd>
+          </div>
+        </div>
+      </dl>
+      {days.length > 0 ? (
+        <figure className="traffic-chart" aria-label="近七日上传与下载流量">
+          <div className="traffic-chart__axis" aria-hidden="true">
+            <span>{peak > 0 && formatBytes(peak)}</span>
+            <span>{peak >= 2 && formatBytes(peak / 2)}</span>
+            <span>0 B</span>
+          </div>
+          <div className="traffic-chart__days">
+            {days.map(({ day, total, sample }) => {
+              const label = sample
+                ? `${day} 上传 ${formatBytes(sample.upload_bytes)}，下载 ${formatBytes(sample.download_bytes)}`
+                : `${day} 无采样`;
+              return (
+                <button
+                  type="button"
+                  className="traffic-chart__day"
+                  key={day}
+                  aria-pressed={day === shownDate}
+                  aria-label={label}
+                  title={label}
+                  aria-controls={open ? detailsID : undefined}
+                  onClick={() => {
+                    if (day !== shownDate) setSelection((previous) => ({ ...previous, page: 1, parent: "", detailPage: 1 }));
+                    setSelectedDay(day);
+                    setOpen(true);
+                  }}
+                >
+                  <span className="traffic-chart__plot" aria-hidden="true">
+                    {sample && total > 0 ? (
+                      <span className="traffic-chart__stack" style={{ height: `${100 * total / peak}%` }}>
+                        <i style={{ flexGrow: sample.upload_bytes }} />
+                        <i style={{ flexGrow: sample.download_bytes }} />
+                      </span>
+                    ) : <span className="traffic-chart__empty-mark">{sample ? "0" : "—"}</span>}
+                  </span>
+                  <span className="traffic-chart__date">{Number(day.slice(5, 7))}/{Number(day.slice(8, 10))}</span>
+                </button>
+              );
+            })}
+          </div>
+          <figcaption className="traffic-chart__legend">
+            <span className="traffic-report__upload">上传</span>
+            <span className="traffic-report__download">下载</span>
+            <span>— 无采样</span>
+          </figcaption>
+        </figure>
+      ) : <p className="traffic-chart__empty">暂无近七日流量数据</p>}
+      {open && shownDate && <DailyTrafficDetails
+        id={detailsID}
+        day={shownDate}
+        today={today}
+        selection={activeSelection}
+        update={(next) => {
+          setSelectedDay(shownDate);
+          setSelection(next);
+        }}
+        data={samePage ? snapshot : undefined}
+        detailsCurrent={sameRequest}
+        loading={details.loading || !sameRequest}
+        error={details.error || details.refreshError}
+        retry={() => void details.reload()}
+      />}
+    </div>
   );
 }

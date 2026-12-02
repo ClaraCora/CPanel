@@ -284,12 +284,29 @@ export interface Overview {
   user_traffic_ranking: TrafficRank[];
 }
 
-export interface TrafficRank {
+export interface TrafficRank extends TrafficAmounts {
   id: string;
   name: string;
+}
+
+export interface TrafficAmounts {
   upload_bytes: number;
   download_bytes: number;
   total_bytes: number;
+}
+
+export type TrafficDimension = "user" | "node";
+
+export interface DailyTrafficGroup extends TrafficRank {
+  imported: TrafficAmounts;
+}
+
+export interface DailyTrafficBreakdown extends PageResult<DailyTrafficGroup> {
+  day: string;
+  chart: TrafficAmounts | null;
+  dimension_total: TrafficAmounts;
+  imported: TrafficAmounts;
+  details?: PageResult<TrafficRank>;
 }
 
 export interface HistoricalData {

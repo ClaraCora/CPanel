@@ -12,7 +12,7 @@ function isAbortError(reason: unknown) {
   return reason instanceof DOMException && reason.name === "AbortError";
 }
 
-export function useResource<T>(path: string, initial: T, refreshIntervalMs = 0, versioned = false) {
+export function useResource<T>(path: string | null, initial: T, refreshIntervalMs = 0, versioned = false) {
   const [data, setData] = useState<T>(initial);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -25,6 +25,7 @@ export function useResource<T>(path: string, initial: T, refreshIntervalMs = 0, 
   const inFlightRef = useRef<InFlightRequest | null>(null);
 
   const reload = useCallback((silent = false): Promise<void> => {
+    if (path === null) return Promise.resolve();
     const current = inFlightRef.current;
     if (silent && current) return current.promise;
     current?.controller.abort();
@@ -77,10 +78,10 @@ export function useResource<T>(path: string, initial: T, refreshIntervalMs = 0, 
   }, [reload]);
 
   useEffect(() => {
-    if (refreshIntervalMs <= 0) return;
+    if (path === null || refreshIntervalMs <= 0) return;
     const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void reload(true); }, refreshIntervalMs);
     return () => window.clearInterval(timer);
-  }, [refreshIntervalMs, reload]);
+  }, [path, refreshIntervalMs, reload]);
 
   return {
     data,

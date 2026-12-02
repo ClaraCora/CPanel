@@ -29,7 +29,7 @@ function wirePathname(path: string): string {
   if (segments[0] === "sessions") return segments[1] === "current" ? "/hh/dq" : "/hh";
   if (segments[0] === "account") return segments[1] === "profile" ? "/zh/zl" : "/zh/mm";
   if (segments[0] === "tools" && segments[1] === "reality-keypair") return "/gj/xsmy";
-  if (segments[0] === "overview") return "/zl";
+  if (segments[0] === "overview") return segments[1] === "traffic" ? "/zl/ll" : "/zl";
   if (segments[0] === "history" && segments[1] === "reconciliation") return "/ls/dz";
   if (segments[0] === "history") return "/ls";
   if (segments[0] === "audit-events") return "/sj";

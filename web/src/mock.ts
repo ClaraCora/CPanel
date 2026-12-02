@@ -3,6 +3,8 @@ import { ApiError } from "./auth";
 import { demoNodeRevisions, recordDemoNodeRevision, restoreDemoNodeRevision } from "./demoNodeHistory";
 import type {
   AccessGroup,
+  DailyTrafficBreakdown,
+  DailyTrafficGroup,
   HistoricalData,
   Machine,
   Node,
@@ -15,6 +17,8 @@ import type {
   Session,
   Setting,
   SubscriptionAccessEvent,
+  TrafficAmounts,
+  TrafficRank,
   User,
   UserAccessIPAccount,
 } from "./types";
@@ -64,7 +68,12 @@ export const demoOutbounds: Outbound[] = [
 ];
 
 const demoTrafficDay = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-export const demoOverview: Overview = { traffic_day: demoTrafficDay, traffic_week: [{ day: demoTrafficDay, upload_bytes: 1546188226560, download_bytes: 5690821996544 }], machines_total: 3, machines_online: 2, machines_offline: 1, nodes_total: 4, nodes_published: 2, nodes_draft: 1, nodes_pending: 0, nodes_failed: 1, nodes_disabled: 0, admins_active: 1, users_active: 1284, friends_active: 28, traffic_today_bytes: 7237010223104, traffic_today_upload_bytes: 1546188226560, traffic_today_download_bytes: 5690821996544, node_traffic_ranking: [{ id: "nod_1042", name: "香港 VLESS 主入口", upload_bytes: 824633720832, download_bytes: 2748779069440, total_bytes: 3573412790272 }], user_traffic_ranking: [{ id: "usr_1001", name: "li.ming", upload_bytes: 5368709120, download_bytes: 7516192768, total_bytes: 12884901888 }] };
+const demoTrafficWeek = [0, 1, 2].map((offset) => ({
+  day: new Date(Date.parse(demoTrafficDay) - offset * 86_400_000).toISOString().slice(0, 10),
+  upload_bytes: 1546188226560 / (2 ** offset),
+  download_bytes: 5690821996544 / (2 ** offset),
+}));
+export const demoOverview: Overview = { traffic_day: demoTrafficDay, traffic_week: demoTrafficWeek, machines_total: 3, machines_online: 2, machines_offline: 1, nodes_total: 4, nodes_published: 2, nodes_draft: 1, nodes_pending: 0, nodes_failed: 1, nodes_disabled: 0, admins_active: 1, users_active: 1284, friends_active: 28, traffic_today_bytes: 7237010223104, traffic_today_upload_bytes: 1546188226560, traffic_today_download_bytes: 5690821996544, node_traffic_ranking: [{ id: "nod_1042", name: "香港 VLESS 主入口", upload_bytes: 824633720832, download_bytes: 2748779069440, total_bytes: 3573412790272 }], user_traffic_ranking: [{ id: "usr_1001", name: "li.ming", upload_bytes: 5368709120, download_bytes: 7516192768, total_bytes: 12884901888 }] };
 
 export const demoHistory: HistoricalData = {
   retention: { devices_days: 30, traffic_days: 90 },
@@ -249,6 +258,49 @@ export function demoUserPage(users: User[], path: string) {
   return { items: matches.slice(offset, offset + pageSize), total: matches.length, page, page_size: pageSize, has_more: offset + pageSize < matches.length, role_counts: roleCounts };
 }
 
+function demoDailyTraffic(path: string): DailyTrafficBreakdown {
+  const query = new URLSearchParams(path.split("?")[1]);
+  const day = query.get("day") ?? "";
+  const byNode = query.get("dimension") === "node";
+  const parent = query.get("parent");
+  const page = Number(query.get("page")) || 1;
+  const pageSize = Number(query.get("page_size")) || 15;
+  const detailPage = Number(query.get("detail_page")) || 1;
+  const sample = demoTrafficWeek.find((row) => row.day === day);
+  const amounts = (upload: number, download: number): TrafficAmounts => ({
+    upload_bytes: upload, download_bytes: download, total_bytes: upload + download,
+  });
+  const zero = amounts(0, 0);
+  const chart = sample ? amounts(sample.upload_bytes, sample.download_bytes) : null;
+  const users = demoUsers.slice(0, 2);
+  const nodes = demoNodes.slice(0, 2);
+  const pairs = chart ? [
+    { user: users[0], node: nodes[0], ...amounts(chart.upload_bytes / 2, chart.download_bytes / 2) },
+    { user: users[0], node: nodes[1], ...amounts(chart.upload_bytes / 4, chart.download_bytes / 4) },
+    { user: users[1], node: nodes[0], ...amounts(chart.upload_bytes / 4, chart.download_bytes / 4) },
+  ] : [];
+  const groups = byNode ? nodes : users;
+  const getGroup = (pair: typeof pairs[number]) => byNode ? pair.node : pair.user;
+  const groupItems: DailyTrafficGroup[] = sample ? groups.map(({ id, name }) => {
+    const matches = pairs.filter((pair) => getGroup(pair).id === id);
+    const upload = matches.reduce((sum, pair) => sum + pair.upload_bytes, 0);
+    const download = matches.reduce((sum, pair) => sum + pair.download_bytes, 0);
+    return { id, name, ...amounts(upload, download), imported: zero };
+  }).sort((a, b) => b.total_bytes - a.total_bytes) : [];
+  const paginate = <T,>(items: T[], currentPage: number) => ({
+    items: items.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    page: currentPage, page_size: pageSize, total: items.length, has_more: currentPage * pageSize < items.length,
+  });
+  const result = paginate(groupItems, page);
+  const details = result.items.some(({ id }) => id === parent) ? paginate(pairs
+    .filter((pair) => getGroup(pair).id === parent)
+    .map(({ user, node, ...usage }): TrafficRank => {
+      const { id, name } = byNode ? user : node;
+      return { id, name, ...usage };
+    }).sort((a, b) => b.total_bytes - a.total_bytes), detailPage) : undefined;
+  return { ...result, day, chart, dimension_total: chart ?? zero, imported: zero, details };
+}
+
 export async function demoRequest<T>(path: string, init: RequestInit): Promise<T> {
   await new Promise((resolve) => window.setTimeout(resolve, 120));
   const method = init.method ?? "GET";
@@ -288,6 +340,7 @@ corade-install --machine-id ${machineID} --control-url https://panel.example.inv
     }
   }
 	if (method === "GET") {
+		if (cleanPath === "/overview/traffic") return demoDailyTraffic(path) as T;
 		if (cleanPath === "/users" && path.includes("?")) return demoUserPage(demoUsers,path) as T;
 		const viewMatch = path.match(/^\/history\?view=(traffic|machines|nodes|devices)/);
 		if (viewMatch) {

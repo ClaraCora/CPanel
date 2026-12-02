@@ -283,3 +283,159 @@
   .traffic-chart__stack > i:first-child, .traffic-chart__legend .traffic-report__upload::before { background: Highlight; }
   .traffic-chart__stack > i:last-child, .traffic-chart__legend .traffic-report__download::before { background: CanvasText; }
 }
+
+.traffic-report__header {
+  flex-wrap: wrap;
+}
+
+.traffic-report__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.admin-console .traffic-report__actions .button {
+  min-height: 36px;
+  padding: 4px var(--space-2);
+  font-size: 13px;
+}
+
+.overview-report:has(.daily-traffic-details) .overview-index {
+  align-self: start;
+}
+
+.daily-traffic-details {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-4);
+  margin-block-start: var(--space-4);
+}
+
+.daily-traffic-details__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+}
+
+.daily-traffic-details__header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.daily-traffic-details :is(p, .daily-traffic-details__header > span) {
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.daily-traffic-details p {
+  margin: var(--space-2) 0;
+}
+
+.daily-traffic-details__switch {
+  width: fit-content;
+  margin-block-end: var(--space-2);
+}
+
+.daily-traffic-details__error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+  color: var(--danger);
+}
+
+.daily-traffic-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.daily-traffic-table__name {
+  width: 40%;
+}
+
+.daily-traffic-table :is(th, td) {
+  padding: var(--space-2);
+  border-block-end: 1px solid var(--border);
+}
+
+.daily-traffic-table th:first-child {
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.daily-traffic-table thead {
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.daily-traffic-table :is(td, th:not(:first-child)) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.daily-traffic-table td:not([colspan]) {
+  overflow-wrap: anywhere;
+}
+
+.daily-traffic-table :is(tfoot, td:last-child:not([colspan])) {
+  font-weight: 650;
+}
+
+.daily-traffic-table__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  text-align: start;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.daily-traffic-table__toggle svg {
+  flex: none;
+}
+
+.daily-traffic-table__toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.daily-traffic-table .daily-traffic-table__expanded > td {
+  padding: var(--space-1) 0 var(--space-2);
+  text-align: start;
+  background: var(--hover);
+}
+
+.daily-traffic-table__expanded > td > :is(p, nav) {
+  padding-inline: var(--space-2);
+}
+
+.daily-traffic-table__expanded table th:first-child {
+  padding-inline-start: var(--space-4);
+}
+
+@media (max-width: 520px) {
+  .daily-traffic-table {
+    font-size: 12px;
+  }
+
+  .daily-traffic-table :is(th, td) {
+    padding-inline: 4px;
+  }
+
+  .daily-traffic-table__expanded table th:first-child {
+    padding-inline-start: var(--space-2);
+  }
+}

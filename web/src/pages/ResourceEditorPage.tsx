@@ -26,8 +26,9 @@ const sections: Record<string, { title: string; keys: string[] }[]> = {
   "/outbounds": [{ title: "名称与标记", keys: ["name", "tag"] }, { title: "协议与连接参数", keys: ["settings"] }],
 };
 
-export function ResourceEditorPage<T extends Resource>({ definition, id }: { definition: ResourceDefinition<T>; id?: string }) {
+export function ResourceEditorPage<T extends Resource>({ definition, id, copyId }: { definition: ResourceDefinition<T>; id?: string; copyId?: string }) {
   const { title, endpoint, fields, createLabel, related } = definition;
+  const sourceId = id || copyId;
   const latest = useRef(definition);
   latest.current = definition;
   const [, navigate] = useLocation();
@@ -36,7 +37,7 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
   const [record, setRecord] = useState<T | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [initial, setInitial] = useState<Record<string, string> | null>(null);
-  const [loadState, setLoadState] = useState<"loading" | "ready" | "missing" | "error">(id ? "loading" : "ready");
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "missing" | "error">(sourceId ? "loading" : "ready");
   const [loadError, setLoadError] = useState("");
   const [requestError, setRequestError] = useState("");
   const [requestFailure, setRequestFailure] = useState<unknown>(null);
@@ -51,20 +52,21 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
   const bypass = useUnsavedChanges(dirty, saving);
 
   useEffect(() => {
-    if (!id) return;
+    if (!sourceId) return;
     const controller = new AbortController();
     setLoadState("loading");
     const lookup = endpoint === "/users"
-      ? api.get<T>(`${endpoint}/${encodeURIComponent(id)}`, controller.signal)
-      : api.get<T[]>(endpoint, controller.signal).then((records) => {
-        if (!Array.isArray(records)) throw new Error("服务返回了无法识别的资源列表，请重试。");
-        return records.find((item) => item.id === id);
-      });
-    lookup.then((target) => {
+      ? api.get<T>(`${endpoint}/${encodeURIComponent(sourceId)}`, controller.signal).then((item) => [item])
+      : api.get<T[]>(endpoint, controller.signal);
+    lookup.then((records) => {
       if (controller.signal.aborted) return;
+      if (!Array.isArray(records)) throw new Error("服务返回了无法识别的资源列表，请重试。");
+      const target = records.find((item) => item?.id === sourceId);
       if (!target) { setLoadState("missing"); return; }
       const next = latest.current.toValues(target);
-      setRecord(target); setValues(next); setInitial(next);
+      if (copyId) Object.assign(next, latest.current.copyOverrides?.(target, records));
+      else setRecord(target);
+      setValues(next); setInitial(next);
       setLoadState("ready");
     }).catch((reason) => {
       if (controller.signal.aborted) return;
@@ -73,13 +75,13 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
       setLoadState("error");
     });
     return () => controller.abort();
-  }, [attempt, endpoint, id, title]);
+  }, [attempt, copyId, endpoint, sourceId, title]);
 
   useEffect(() => {
-    if (id || initial !== null || related?.loading || related?.error) return;
+    if (sourceId || initial !== null || related?.loading || related?.error) return;
     const next = { ...latest.current.defaults };
     setValues(next); setInitial(next);
-  }, [id, initial, related?.error, related?.loading]);
+  }, [sourceId, initial, related?.error, related?.loading]);
 
   function focusError(next: Record<string, string>) {
     requestAnimationFrame(() => {
@@ -110,7 +112,7 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
         else await api.patch(`${endpoint}/${id}`, payload);
       } else await api.post(endpoint, payload, { idempotencyKey: intent.current(payload) });
       setInitial(values);
-      toast(id ? `${title}已更新` : `${createLabel}已创建`);
+      toast(copyId ? `${title}副本已创建` : id ? `${title}已更新` : `${createLabel}已创建`);
       bypass(() => navigate(returnTo, { replace: true }));
     } catch (reason) {
       const fieldErrors = reason instanceof ApiError ? reason.fields : {};
@@ -120,8 +122,8 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
     } finally { savingRef.current = false; setSaving(false); }
   }
 
-  const pageTitle = id ? `编辑${title}` : createLabel;
-  const loading = loadState === "loading" || Boolean(related?.loading) || (!id && initial === null && !related?.error);
+  const pageTitle = copyId ? `复制${title}` : id ? `编辑${title}` : createLabel;
+  const loading = loadState === "loading" || Boolean(related?.loading) || (!sourceId && initial === null && !related?.error);
   const grouping = sections[endpoint] ?? [{ title: "配置", keys: fields.map((field) => field.key) }];
   const assigned = new Set(grouping.flatMap((section) => section.keys));
   const groups = [...grouping, ...(fields.some((field) => !assigned.has(field.key)) ? [{ title: "其他配置", keys: fields.filter((field) => !assigned.has(field.key)).map((field) => field.key) }] : [])];
@@ -129,7 +131,7 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
   const layout = summary.length ? "editor-review" : "editor-workspace";
   return <div className={`page resource-page resource-editor-page ${layout}${endpoint === "/route-policies" ? " route-editor" : ""}`}>
     <div className="back-row"><Link to={returnTo}><ArrowLeft size={16} />返回{title}列表</Link></div>
-    <PageHeader title={pageTitle} description={id ? "修改配置后保存，返回时保留原列表的筛选条件。" : `填写${title}配置，完成后保存。`} actions={record && <StatusBadge status={record.status} />} />
+    <PageHeader title={pageTitle} description={copyId ? "调整副本配置后，点击「创建」添加到列表。" : id ? "修改配置后保存，返回时保留原列表的筛选条件。" : `填写${title}配置，完成后保存。`} actions={record && <StatusBadge status={record.status} />} />
     {loading ? <TableSkeleton columns={2} rows={6} /> : loadState === "error" || related?.error ? <EmptyState title={`${title}加载失败`} description={loadError || related?.error || "关联数据加载失败"} action={<Button onClick={() => { setAttempt((value) => value + 1); related?.retry(); }}>重新加载</Button>} /> : loadState === "missing" ? <EmptyState title={`${title}不存在`} description="记录可能已被删除，请返回列表确认。" action={<Link className="button button--secondary" to={returnTo}>返回列表</Link>} /> : <div className="editor-layout">
       <EditorSectionNav label={`${title}编辑章节`} showTitle={!summary.length} current={activeSection}
         sections={groups.map((section, index) => ({ id: `resource-section-${index}`, title: section.title }))} onSelect={setActiveSection} />
@@ -139,7 +141,7 @@ export function ResourceEditorPage<T extends Resource>({ definition, id }: { def
         <fieldset disabled={saving} className="editor-fields" onFocus={revealEditorField}>
         {groups.map((section, index) => <section className="form-section" id={`resource-section-${index}`} key={section.title} onFocus={() => setActiveSection(`resource-section-${index}`)}><div className="form-section__heading"><h2 tabIndex={-1}>{section.title}</h2></div><ResourceFields fields={fields.filter((field) => section.keys.includes(field.key))} record={record} values={values} errors={errors} onChange={(key, value) => { setValues((current) => ({ ...current, [key]: value })); setErrors((current) => ({ ...current, [key]: "" })); }} />{section.keys.some((key) => ["plan_id", "access_group_id", "node_ids"].includes(key)) && definition.editorContext?.(values, record)}</section>)}
         </fieldset>
-        <footer className="editor-actions"><span className="editor-status" role="status">{saving ? "正在保存…" : dirty ? "有未保存修改" : id ? "已加载当前配置" : "填写后保存"}</span><div><Button type="button" variant="ghost" disabled={saving} onClick={() => navigate(returnTo, { replace: true })}>取消</Button><Button type="submit" variant="primary" loading={saving}><Save size={16} />{id ? "保存修改" : "创建"}</Button></div></footer>
+        <footer className="editor-actions"><span className="editor-status" role="status">{saving ? "正在保存…" : dirty ? "有未保存修改" : copyId ? "副本待创建" : id ? "已加载当前配置" : "填写后保存"}</span><div><Button type="button" variant="ghost" disabled={saving} onClick={() => navigate(returnTo, { replace: true })}>取消</Button><Button type="submit" variant="primary" loading={saving}><Save size={16} />{id ? "保存修改" : "创建"}</Button></div></footer>
       </form>
       {summary.length > 0 && <ConfigSummary groups={summary} />}
     </div>}

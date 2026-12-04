@@ -24,6 +24,64 @@ beforeEach(() => {
 });
 
 describe("Clear A operations safeguards", () => {
+  it("creates a route copy with the selected scope, ordered rules and no node bindings", async () => {
+    const outbound = demoOutbounds[0];
+    const source = { ...demoRoutes[1], scope: "member", notes: "原备注", default_outbound_tag: outbound.tag,
+      rules: [demoRoutes[1].rules[0], { ...demoRoutes[0].rules[0], disabled: true, action: { type: "route", target: outbound.tag } }] };
+    vi.mocked(api.get).mockImplementation(async path => (path === "/outbounds" ? [outbound] : [demoRoutes[0], source]) as never);
+    const post = vi.spyOn(api, "post").mockResolvedValue({});
+    const patch = vi.spyOn(api, "patch");
+    window.history.replaceState({}, "", "/routes?scope=member");
+    renderResource(RoutesPage, "/routes");
+    fireEvent.click(await screen.findByRole("button", { name: source.name + " 更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制路由策略" }));
+    const form = await screen.findByRole("form", { name: "复制路由策略" });
+    expect(within(form).getByDisplayValue(source.name + " 副本")).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(within(form).getByLabelText(/策略备注/), { target: { value: "副本备注" } });
+    fireEvent.click(within(form).getByRole("button", { name: "创建" }));
+    await screen.findByRole("table");
+    expect(post).toHaveBeenCalledExactlyOnceWith("/route-policies", { name: source.name + " 副本", scope: "member", notes: "副本备注", default_outbound_tag: outbound.tag, rules: source.rules }, { idempotencyKey: expect.any(String) });
+    expect(patch).not.toHaveBeenCalled();
+    expect(new URLSearchParams(location.search).get("scope")).toBe("member");
+  });
+
+  it("copies an outbound's upstream, kernel support and connection settings under an available tag", async () => {
+    const upstream = demoOutbounds[0];
+    const source = { ...upstream, id: "out_branch", name: "分支", tag: "branch", proxy_tag: upstream.tag, kernel_support: ["singbox", "xray"] };
+    const previousCopy = { ...source, id: "out_old_copy", name: "分支 副本", tag: "branch-copy" };
+    vi.mocked(api.get).mockResolvedValue([upstream, source, previousCopy]);
+    const post = vi.spyOn(api, "post").mockResolvedValue({});
+    const patch = vi.spyOn(api, "patch");
+    renderResource(OutboundsPage, "/outbounds");
+    fireEvent.click(await screen.findByRole("button", { name: "分支 更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制出站" }));
+    const form = await screen.findByRole("form", { name: "复制出站" });
+    expect(within(form).getByDisplayValue("分支 副本 2")).toBeTruthy();
+    expect(within(form).getByDisplayValue("branch-copy-2")).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(within(form).getByLabelText(/唯一标记/), { target: { value: "branch-west" } });
+    fireEvent.click(within(form).getByRole("button", { name: "创建" }));
+    await screen.findByRole("table");
+    expect(post).toHaveBeenCalledExactlyOnceWith("/outbounds", { name: "分支 副本 2", tag: "branch-west", protocol: source.protocol, settings: source.settings, proxy_tag: upstream.tag, kernel_support: source.kernel_support }, { idempotencyKey: expect.any(String) });
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("discards a changed copy without writing either record", async () => {
+    const post = vi.spyOn(api, "post");
+    const patch = vi.spyOn(api, "patch");
+    renderResource(OutboundsPage, "/outbounds");
+    fireEvent.click(await screen.findByRole("button", { name: demoOutbounds[0].name + " 更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制出站" }));
+    const form = await screen.findByRole("form", { name: "复制出站" });
+    fireEvent.change(within(form).getByLabelText(/出站名称/), { target: { value: "临时草稿" } });
+    fireEvent.click(within(form).getByRole("button", { name: "取消" }));
+    fireEvent.click(await screen.findByRole("button", { name: "放弃修改并离开" }));
+    await screen.findByRole("table");
+    expect(post).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   it("opens each route from its own rules without contaminating another record", async () => {
     renderResource(RoutesPage, "/routes");
     await screen.findByRole("table");

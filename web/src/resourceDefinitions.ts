@@ -38,6 +38,7 @@ export type ResourceDefinition<T extends Resource> = {
   defaults: Record<string, string>;
   transform: (values: Record<string, string>, editing: boolean) => unknown;
   toValues: (item: T) => Record<string, string>;
+  copyOverrides?: (item: T, records: T[]) => Record<string, string>;
   enabledStatus?: string;
   disabledStatus?: string;
   installable?: boolean;

@@ -50,6 +50,13 @@ describe("standalone resource editors", () => {
     expect(screen.queryByRole("form")).toBeNull();
   });
 
+  it.each([[RoutesPage, "/routes", "路由策略"], [OutboundsPage, "/outbounds", "出站"]] as const)(
+    "blocks creation when the source of a copy is gone", async (Component, base, title) => {
+      open(Component, base, "/new?copy=deleted");
+      await screen.findByText(title + "不存在");
+      expect(screen.queryByRole("form")).toBeNull();
+    });
+
   it("preserves input and field errors after a failed save", async () => {
     vi.spyOn(api, "patch").mockRejectedValue(new ApiError(422, { code: "VALIDATION_ERROR", message: "名称重复", fields: { name: "请换一个名称" } }));
     open(MachinesPage, "/machines", `/${demoMachines[0].id}/edit`);

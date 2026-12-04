@@ -24,7 +24,7 @@ export function ResourceCategoryFilters({ label, value, options, countsReady, on
 }
 
 export function ResourceListFooter({ visible, total }: { visible: number; total: number }) {
-  return <footer className="resource-list-footer"><span>显示 {visible} 条，共 {total} 条</span><span>{visible === total ? "已显示全部记录" : "已应用筛选条件"}</span></footer>;
+  return <footer className="resource-list-footer"><span>{visible === total ? `共 ${total} 条记录` : `显示 ${visible} 条，共 ${total} 条`}</span></footer>;
 }
 
 export function ResourceListNote({ children }: { children: ReactNode }) {

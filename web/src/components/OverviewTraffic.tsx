@@ -199,74 +199,76 @@ function TrafficReport({ data }: { data: Overview }) {
         </div>
       </header>
       {draftDate && <p id={dateErrorID} className="traffic-report__date-error" role="alert">请选择 {trafficDay} 或更早的有效日期。</p>}
-      <dl className="traffic-report__summary" aria-live="polite">
-        <div className="traffic-report__total">
-          <dt>合计流量</dt>
-          <dd>{total === undefined ? unavailableTotal : formatBytes(total)}</dd>
-        </div>
-        <div className="traffic-report__transfer">
-          <div className="traffic-report__upload">
-            <dt><ArrowUp size={14} aria-hidden="true" />{today ? "今日上传" : "上传"}</dt>
-            <dd>{upload === undefined ? "—" : formatBytes(upload)}</dd>
+      <div className="traffic-report__body">
+        <dl className="traffic-report__summary" aria-live="polite">
+          <div className="traffic-report__total">
+            <dt>合计流量</dt>
+            <dd>{total === undefined ? unavailableTotal : formatBytes(total)}</dd>
           </div>
-          <div className="traffic-report__download">
-            <dt><ArrowDown size={14} aria-hidden="true" />{today ? "今日下载" : "下载"}</dt>
-            <dd>{download === undefined ? "—" : formatBytes(download)}</dd>
+          <div className="traffic-report__transfer">
+            <div className="traffic-report__upload">
+              <dt><ArrowUp size={14} aria-hidden="true" />{today ? "今日上传" : "上传"}</dt>
+              <dd>{upload === undefined ? "—" : formatBytes(upload)}</dd>
+            </div>
+            <div className="traffic-report__download">
+              <dt><ArrowDown size={14} aria-hidden="true" />{today ? "今日下载" : "下载"}</dt>
+              <dd>{download === undefined ? "—" : formatBytes(download)}</dd>
+            </div>
           </div>
-        </div>
-      </dl>
-      {!weekReady ? (
-        <div className="traffic-chart__pending">
-          {weekError ? <>
-            <p role="alert">历史图表加载失败。{weekError}</p>
-            <Button onClick={() => void week.reload()}>重试图表</Button>
-          </> : <p role="status">正在加载历史图表…</p>}
-        </div>
-      ) : days.length > 0 ? (
-        <figure className="traffic-chart" aria-label={historicalEnd
-          ? `${dates[0]} 至 ${historicalEnd} 上传与下载流量`
-          : "近七日上传与下载流量"}>
-          <div className="traffic-chart__axis" aria-hidden="true">
-            <span>{peak > 0 && formatBytes(peak)}</span>
-            <span>{peak >= 2 && formatBytes(peak / 2)}</span>
-            <span>0 B</span>
+        </dl>
+        {!weekReady ? (
+          <div className="traffic-chart__pending">
+            {weekError ? <>
+              <p role="alert">历史图表加载失败。{weekError}</p>
+              <Button onClick={() => void week.reload()}>重试图表</Button>
+            </> : <p role="status">正在加载历史图表…</p>}
           </div>
-          <div className="traffic-chart__days">
-            {days.map(({ day, total, sample }) => {
-              const label = sample
-                ? `${day} 上传 ${formatBytes(sample.upload_bytes)}，下载 ${formatBytes(sample.download_bytes)}`
-                : `${day} 无采样`;
-              return (
-                <button
-                  type="button"
-                  className="traffic-chart__day"
-                  key={day}
-                  aria-pressed={day === shownDate}
-                  aria-label={label}
-                  title={label}
-                  aria-controls={open ? detailsID : undefined}
-                  onClick={() => selectDate(day)}
-                >
-                  <span className="traffic-chart__plot" aria-hidden="true">
-                    {sample && total > 0 ? (
-                      <span className="traffic-chart__stack" style={{ height: `${100 * total / peak}%` }}>
-                        <i style={{ flexGrow: sample.upload_bytes }} />
-                        <i style={{ flexGrow: sample.download_bytes }} />
-                      </span>
-                    ) : <span className="traffic-chart__empty-mark">{sample ? "0" : "—"}</span>}
-                  </span>
-                  <span className="traffic-chart__date">{Number(day.slice(5, 7))}/{Number(day.slice(8, 10))}</span>
-                </button>
-              );
-            })}
-          </div>
-          <figcaption className="traffic-chart__legend">
-            <span className="traffic-report__upload">上传</span>
-            <span className="traffic-report__download">下载</span>
-            <span>— 无采样</span>
-          </figcaption>
-        </figure>
-      ) : <p className="traffic-chart__empty">暂无近七日流量数据</p>}
+        ) : days.length > 0 ? (
+          <figure className="traffic-chart" aria-label={historicalEnd
+            ? `${dates[0]} 至 ${historicalEnd} 上传与下载流量`
+            : "近七日上传与下载流量"}>
+            <div className="traffic-chart__axis" aria-hidden="true">
+              <span>{peak > 0 && formatBytes(peak)}</span>
+              <span>{peak >= 2 && formatBytes(peak / 2)}</span>
+              <span>0 B</span>
+            </div>
+            <div className="traffic-chart__days">
+              {days.map(({ day, total, sample }) => {
+                const label = sample
+                  ? `${day} 上传 ${formatBytes(sample.upload_bytes)}，下载 ${formatBytes(sample.download_bytes)}`
+                  : `${day} 无采样`;
+                return (
+                  <button
+                    type="button"
+                    className="traffic-chart__day"
+                    key={day}
+                    aria-pressed={day === shownDate}
+                    aria-label={label}
+                    title={label}
+                    aria-controls={open ? detailsID : undefined}
+                    onClick={() => selectDate(day)}
+                  >
+                    <span className="traffic-chart__plot" aria-hidden="true">
+                      {sample && total > 0 ? (
+                        <span className="traffic-chart__stack" style={{ height: `${100 * total / peak}%` }}>
+                          <i style={{ flexGrow: sample.upload_bytes }} />
+                          <i style={{ flexGrow: sample.download_bytes }} />
+                        </span>
+                      ) : <span className="traffic-chart__empty-mark">{sample ? "0" : "—"}</span>}
+                    </span>
+                    <span className="traffic-chart__date">{Number(day.slice(5, 7))}/{Number(day.slice(8, 10))}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <figcaption className="traffic-chart__legend">
+              <span className="traffic-report__upload">上传</span>
+              <span className="traffic-report__download">下载</span>
+              <span>— 无采样</span>
+            </figcaption>
+          </figure>
+        ) : <p className="traffic-chart__empty">暂无近七日流量数据</p>}
+      </div>
       {open && shownDate && <DailyTrafficDetails
         id={detailsID}
         day={shownDate}

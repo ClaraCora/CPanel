@@ -630,7 +630,6 @@ html[data-admin-theme] body { margin: 0; min-width: 320px; background: var(--sur
   .admin-console .toolbar > .data-freshness { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
   .admin-console .toolbar__count { font-size: 11px; }
   .admin-console .resource-list-footer { font-size: 11px; padding: 14px 16px; }
-  .admin-console .resource-list-footer span:last-child { display: none; }
   .admin-console .resource-page--machines .toolbar__filters { flex: 1 0 48%; }
   .admin-console .resource-page--machines .toolbar > .data-freshness { flex: 1 1 36%; text-align: right; }
   .admin-console .resource-page--nodes .resource-table-scroll td:first-child::before { display: none; }

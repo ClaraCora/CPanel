@@ -152,7 +152,6 @@ export function AppShell({ admin, demo, onLogout, children }: { admin: Admin; de
         <button ref={menuButton} type="button" className="icon-button admin-menu-toggle" aria-label="打开导航" aria-haspopup="dialog" aria-expanded={mobileOpen} aria-controls={mobileOpen ? "admin-mobile-navigation" : undefined} onClick={() => { menuButton.current?.focus({ preventScroll: true }); setMobileOpen(true); }}><Menu size={20} aria-hidden="true" /></button>
         <Link to="/" className="admin-brand" aria-label="CPanel 总览"><span className="admin-brand__mark">C</span><strong>CPanel</strong></Link>
         <nav ref={desktopNav} className="admin-desktop-navigation" aria-label="主导航">
-          <span className="workspace-nav-label" aria-hidden="true">工作区</span>
           <NavigationLinks location={location} expanded={expanded} toggle={toggle} />
         </nav>
         <div className="admin-header__tools">

@@ -151,3 +151,13 @@ html[data-admin-surface][data-theme] .admin-entry.boot-screen {
 @media (max-width: 440px) {
   html[data-admin-surface][data-theme] .admin-login-workspace .login-panel { padding: 24px 20px; }
 }
+
+@media (max-width: 600px) {
+  html:root[data-admin-surface][data-theme] .admin-login-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    & :is(.theme-toggle, .password-toggle) { width: 44px; height: 44px; }
+    & .password-toggle { inset: 0 0 auto auto; }
+    & .input-with-icon input { height: 44px; padding-inline-end: 48px; font-size: 16px; }
+    & .login-form > .button { min-height: 44px; }
+  }
+}

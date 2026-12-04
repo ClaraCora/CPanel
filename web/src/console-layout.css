@@ -486,3 +486,35 @@
     padding-inline-start: var(--space-2);
   }
 }
+
+/* The total and its history share a reading line when the chart has room. */
+.traffic-report { container: traffic / inline-size; }
+@container traffic (min-width: 680px) {
+  .traffic-report__body {
+    display: grid;
+    grid-template-columns: minmax(170px, .78fr) minmax(0, 2fr);
+    align-items: start;
+    gap: var(--space-5);
+    margin-block-start: var(--space-5);
+  }
+  .admin-console .traffic-report__summary {
+    display: grid;
+    align-content: start;
+    gap: var(--space-4);
+    margin: 0;
+    padding-inline-end: var(--space-4);
+    border-inline-end: 1px solid var(--border);
+  }
+  .traffic-report__total dd { margin-block-start: 4px; }
+  .traffic-report__transfer { min-width: 0; grid-template-columns: 1fr; gap: var(--space-2); }
+  .traffic-report__transfer > div {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px var(--space-2);
+    padding: 0;
+    border: 0;
+  }
+  .traffic-report__body .traffic-chart { margin-block-start: 6px; }
+}

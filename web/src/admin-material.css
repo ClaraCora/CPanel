@@ -342,3 +342,77 @@
 .admin-console[data-admin-theme] :is(.row-menu__panel, .toast, .navigation-notice) {
   border-radius: var(--radius-card);
 }
+
+/* Keep navigation, control surfaces and the records below them visually distinct. */
+.admin-console[data-admin-theme] .admin-header {
+  background-color: var(--panel);
+  box-shadow: none;
+}
+.admin-console[data-admin-theme] .page-header {
+  padding-block-end: var(--space-4);
+  border-block-end: 1px solid var(--border);
+}
+.admin-console[data-admin-theme] .resource-categories {
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--panel);
+}
+.admin-console[data-admin-theme] .resource-categories button {
+  min-height: 36px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+}
+.admin-console[data-admin-theme] .resource-categories button.is-active {
+  color: var(--accent);
+  background: var(--active);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--active));
+}
+.admin-console[data-admin-theme] .resource-categories button span {
+  min-width: 2ch;
+  padding: 0;
+  background: transparent;
+  text-align: center;
+  font-size: 12px;
+}
+.admin-console[data-admin-theme] .resource-list-footer { justify-content: flex-end; }
+.admin-console[data-admin-theme] .editor-review .form-section,
+.admin-console[data-admin-theme] .settings-review .settings-form {
+  min-width: 0;
+  padding: clamp(14px, 2vw, 24px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--panel);
+}
+.admin-console[data-admin-theme] .editor-summary {
+  background: var(--panel-strong);
+  border: 1px solid var(--border);
+  padding: var(--space-4);
+  box-shadow: none;
+}
+.admin-console[data-admin-theme] .editor-summary dl {
+  font-variant-numeric: tabular-nums;
+}
+.admin-console :is(.protocol-selector__copy, .option-toggles) small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.admin-console[data-admin-theme] :is(.audit-json, .revision-json pre) {
+  background: var(--panel-strong);
+  color: var(--foreground);
+  line-height: 1.65;
+  tab-size: 2;
+}
+@media (hover: hover) {
+  .admin-console[data-admin-theme] .clear-list tbody tr:hover > :is(th, td),
+  .admin-console[data-admin-theme] .traffic-ranking tbody tr:hover > :is(th, td) {
+    background-color: var(--hover);
+  }
+}
+@media (max-width: 767px) {
+  .admin-console[data-admin-theme] .resource-categories button { min-height: 44px; }
+  .admin-console[data-admin-theme] .page-header { padding-block-end: 12px; }
+}
+@media (forced-colors: active) {
+  .admin-console[data-admin-theme] .resource-categories button.is-active { border-color: Highlight; }
+}

@@ -110,13 +110,13 @@ html:root:not([data-admin-surface])[data-theme] :is(.edu-app.edu-clear, .edu-log
     box-shadow: var(--material-shadow);
   }
   & .edu-panel > header {
-    background: linear-gradient(115deg, var(--material-elevated-fill), transparent);
+    background: var(--material-well);
     border-color: var(--edu-border);
   }
   & :is(.edu-button, .edu-icon-button, .edu-password button, .edu-boot__mark, .edu-brand > span, .edu-login__brand > span) { border-radius: var(--radius-control); }
   & :is(.edu-alert, .edu-delegation, .edu-readonly, .edu-notice) { border-radius: var(--radius-field); }
   & :is(.edu-status, .edu-progress) { border-radius: var(--radius-pill); }
-  & .edu-protocol { border-radius: var(--radius-detail); }
+  & .edu-protocol { border-radius: var(--radius-detail); font-size: 11px; }
   & .edu-node:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
   & :is(.edu-login__brand, .edu-dialog footer, .edu-subscription__actions) { border-color: var(--edu-border); }
   & :is(.edu-icon-button, .edu-count, label, .edu-password button) { color: var(--edu-muted); }
@@ -184,5 +184,36 @@ html:root:not([data-admin-surface])[data-theme] :is(.edu-app.edu-clear, .edu-log
   html:root[data-theme] :is(.admin-entry, .edu-app.edu-clear, .edu-login, .edu-boot, .edu-failure) {
     & :is(button, a, input, textarea):focus-visible { outline: 2px solid Highlight; }
     & .edu-progress i { background: Highlight; forced-color-adjust: none; }
+  }
+}
+
+html:root[data-theme] .edu-login__panel h1 {
+  margin: 20px 0 16px;
+  color: var(--material-text);
+  font-size: 22px;
+  line-height: 1.3;
+}
+/* Each portal column owns a full-width stack, including on narrow tablets. */
+html:root[data-theme] .edu-app.edu-clear .edu-side-column { grid-template-columns: minmax(0, 1fr); }
+html:root[data-theme] .edu-app.edu-clear .edu-traffic__amount {
+  font-variant-numeric: tabular-nums;
+}
+html:root[data-theme] .edu-app.edu-clear .edu-link-input textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+}
+@media (max-width: 600px) {
+  html:root[data-theme] .edu-app.edu-clear .edu-subscription__actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  html:root[data-theme] .edu-app.edu-clear .edu-subscription__actions:empty { display: none; }
+  html:root[data-theme] .edu-app.edu-clear .edu-link-input textarea {
+    font-size: 16px;
+    min-height: calc(3lh + 26px);
+    max-height: 12rem;
+    field-sizing: content;
   }
 }

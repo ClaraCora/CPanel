@@ -1,5 +1,8 @@
 /* The workspace shares its color system with the entry screens. Geometry stays in the component styles. */
 .admin-console[data-admin-theme] {
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --card-top: #edf4fd;
+  --shell-tone: #e7effc;
   --surface: var(--material-canvas);
   --panel: var(--material-panel);
   --foreground: var(--material-text);
@@ -42,6 +45,8 @@
 }
 
 .admin-console[data-admin-theme="dark"] {
+  --card-top: #1d2b41;
+  --shell-tone: #172941;
   --primary-hover: color-mix(in srgb, var(--primary) 83%, white);
   --glass-chrome: var(--panel);
   --glass-well: var(--material-well);
@@ -52,28 +57,49 @@
 
 .admin-console .admin-shell {
   background-color: var(--surface);
-  background-image: none;
+  background-image: linear-gradient(160deg, var(--shell-tone), transparent 360px);
   background-repeat: no-repeat;
   background-size: 100% 100%;
 }
 
-/* Blur is reserved for persistent chrome and overlays. Scrolling data rows use a painted surface. */
-.admin-console .admin-header {
+.admin-console[data-admin-theme] .admin-header {
   background-color: var(--glass-chrome);
-  background-image: var(--glass-sheen);
+  background-image: linear-gradient(175deg, var(--card-top), transparent 250px);
   border-color: var(--glass-edge);
-  box-shadow: var(--glass-highlight), 0 1px 5px rgb(23 45 77 / 5%);
+  box-shadow: none;
 }
 .admin-console .admin-header :is(.admin-brand, .admin-header__tools, .admin-nav-children) { border-color: var(--glass-edge); }
 .admin-console .admin-nav-item.is-active {
   color: var(--accent);
   background-color: var(--active);
   background-image: var(--glass-sheen);
-  box-shadow: inset 3px 0 var(--accent);
+  box-shadow: inset 2px 0 var(--accent);
 }
-.admin-console :is(.admin-brand__mark, .button--primary:not(:disabled), .button--danger:not(:disabled)) {
-  background-image: var(--glass-button-sheen);
-  box-shadow: var(--glass-highlight), 0 1px 3px rgb(18 41 72 / 13%);
+.admin-console :is(.admin-brand__mark, .button--primary:not(:disabled)) {
+  background-image: linear-gradient(145deg, var(--admin-action-start), var(--admin-action-end));
+}
+.admin-console .button--primary:hover:not(:disabled) {
+  background-image: linear-gradient(145deg, var(--admin-action-hover), var(--admin-action-end));
+}
+.admin-console .button--primary:active:not(:disabled) {
+  box-shadow: inset 0 2px 4px rgb(6 22 46 / 26%);
+}
+
+@keyframes admin-drawer-in {
+  from { transform: translateX(-18px); opacity: .8; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes admin-soft-in {
+  from { opacity: .8; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .admin-console :is(.button, .icon-button, .admin-nav-item) {
+    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }
+  .admin-console .admin-nav-group__toggle > svg:last-child { transition: transform 170ms var(--ease-out); }
+  .admin-console .admin-nav-children:not([hidden]) { animation: admin-soft-in 150ms ease-out; }
+  .admin-console .admin-navigation-drawer .detail-dialog { animation: admin-drawer-in 230ms var(--ease-out); }
 }
 
 .admin-console :is(.clear-list, .table-surface--standalone, .metric-band, .traffic-ranking, .attention-list,
@@ -89,7 +115,11 @@
   .traffic-report, .overview-index, .traffic-ranking, .attention-list, .subscription-access, .node-picker, .missing-page) { border-color: var(--glass-edge); }
 .admin-console :is(.machine-grid, .plan-board) { background-color: var(--glass-well); }
 .admin-console .machine-comparison:not(.machine-row-list) { background-color: transparent; }
-.admin-console .machine-card .machine-metrics { background-color: var(--glass-well); box-shadow: var(--glass-highlight); }
+.admin-console .machine-card .machine-metrics {
+  background-color: var(--glass-well);
+  background-image: linear-gradient(120deg, var(--card-top), transparent);
+  box-shadow: var(--glass-highlight);
+}
 .admin-console :is(.toolbar, .resource-categories, .history-toolbar, .machine-comparison > header, .resource-list-footer,
   .revision-json > pre, .history-summary, .fleet-target, .editor-summary, .detail-dialog__header) {
   background-color: var(--glass-well);
@@ -100,7 +130,7 @@
   box-shadow: var(--glass-highlight);
 }
 .admin-console :is(.resource-table-scroll, .table-scroll) :is(th, td) { border-color: var(--glass-separator); }
-.admin-console .traffic-chart__stack i, .admin-console :is(.machine-metric__track, .traffic-usage__track) > i { background-image: var(--glass-button-sheen); }
+.admin-console :is(.machine-metric__track, .traffic-usage__track) > i { background-image: var(--glass-button-sheen); }
 
 .admin-console :is(.button--secondary, .pagination button),
 .admin-console :is(input, textarea, select):where(:not([type="checkbox"], [type="radio"], [type="range"], [aria-invalid="true"], :disabled)) {
@@ -219,7 +249,9 @@
 .admin-console .editor-summary { border-top-color: var(--accent); }
 .admin-console .editor-summary section, .admin-console .settings-review .field { border-color: var(--glass-separator); }
 .admin-console .editor-workspace .editor-section-nav button[aria-current] { background-color: var(--active); color: var(--accent); }
-.admin-console .settings-review .settings-nav button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+.admin-console :is(.settings-nav button[aria-pressed="true"], .editor-section-nav button[aria-current]) {
+  box-shadow: inset 0 -2px var(--accent);
+}
 .admin-console .settings-review .account-form__heading > svg, .admin-console .settings-review .security-note > svg {
   color: var(--accent);
 }
@@ -263,13 +295,15 @@
     --glass-button-sheen: none;
     --glass-filter: none;
   }
-  .admin-console .admin-shell { background-image: none; }
+  .admin-console[data-admin-theme] :is(.admin-shell, .admin-header, .machine-card .machine-metrics,
+    .clear-list .resource-categories, .admin-brand__mark, .button--primary:not(:disabled)) { background-image: none; }
 }
 @media (prefers-contrast: more) {
   .admin-console[data-admin-theme] { --border: var(--material-control-line); }
 }
 @media (forced-colors: active) {
   .admin-console .admin-nav-item[aria-current="page"],
+  .admin-console .editor-section-nav button[aria-current],
   .admin-console button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
   .admin-console :is(.admin-nav-item, button):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
@@ -317,7 +351,7 @@
 .admin-console[data-admin-theme] :is(.skeleton-row i, .protocol-selector__icon, .route-rule__index, .metric-summary > span) {
   border-radius: var(--radius-detail);
 }
-.admin-console[data-admin-theme] :is(.settings-review .settings-nav, .editor-review .editor-section-nav, .resource-categories) button {
+.admin-console[data-admin-theme] :is(.settings-review .settings-nav, .editor-review .editor-section-nav) button {
   border-radius: var(--radius-detail) var(--radius-detail) 0 0;
 }
 .admin-console[data-admin-theme] :is(
@@ -344,10 +378,6 @@
 }
 
 /* Keep navigation, control surfaces and the records below them visually distinct. */
-.admin-console[data-admin-theme] .admin-header {
-  background-color: var(--panel);
-  box-shadow: none;
-}
 .admin-console[data-admin-theme] .page-header {
   padding-block-end: var(--space-4);
   border-block-end: 1px solid var(--border);
@@ -355,7 +385,7 @@
 .admin-console[data-admin-theme] .resource-categories {
   gap: 4px;
   padding: 6px 10px;
-  background: var(--panel);
+  background: var(--panel) linear-gradient(100deg, var(--card-top), transparent 62%);
 }
 .admin-console[data-admin-theme] .resource-categories button {
   min-height: 36px;
@@ -367,6 +397,7 @@
   color: var(--accent);
   background: var(--active);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--active));
+  box-shadow: 0 1px 2px rgb(16 46 88 / 10%);
 }
 .admin-console[data-admin-theme] .resource-categories button span {
   min-width: 2ch;

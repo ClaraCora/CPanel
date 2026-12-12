@@ -14,6 +14,17 @@ html:root[data-admin-surface][data-theme] .admin-entry {
   & button:disabled { opacity: .55; cursor: not-allowed; }
   & :is(button, input):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 
+  &.admin-login-workspace {
+    background-image: radial-gradient(ellipse at 20% 0%, var(--admin-login-glow), transparent 65%);
+
+    & :is(.brand__mark, .button--primary) {
+      background-image: linear-gradient(150deg, var(--admin-action-start), var(--admin-action-end));
+    }
+    & .button--primary:hover:not(:disabled) {
+      background-image: linear-gradient(150deg, var(--admin-action-hover), var(--admin-action-end));
+    }
+  }
+
   & .brand__mark {
     display: grid;
     flex: none;
@@ -150,6 +161,13 @@ html[data-admin-surface][data-theme] .admin-entry.boot-screen {
 
 @media (max-width: 440px) {
   html[data-admin-surface][data-theme] .admin-login-workspace .login-panel { padding: 24px 20px; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  html:root[data-admin-surface][data-theme] .admin-entry.admin-login-workspace {
+    background-image: none;
+    & :is(.brand__mark, .button--primary, .button--primary:hover:not(:disabled)) { background-image: none; }
+  }
 }
 
 @media (max-width: 600px) {

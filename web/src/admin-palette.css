@@ -10,6 +10,10 @@ html:root[data-admin-surface][data-theme] {
   --primary: #4855b8;
   --primary-hover: #37459f;
   --on-primary: #fff;
+  --admin-action-start: #174d9a;
+  --admin-action-end: #1c3783;
+  --admin-action-hover: #143778;
+  --admin-login-glow: #d9e9fe;
   --accent: #3d4da8;
   --active: #e9edfc;
   --hover: #f0f3f9;
@@ -42,6 +46,10 @@ html:root[data-admin-surface][data-theme="dark"] {
   --primary: #a9b5fc;
   --primary-hover: #c0caff;
   --on-primary: #182044;
+  --admin-action-start: #afceff;
+  --admin-action-end: #91b5fb;
+  --admin-action-hover: #c3d9ff;
+  --admin-login-glow: #172e50;
   --accent: #b3bfff;
   --active: #2c3855;
   --hover: #252e3e;

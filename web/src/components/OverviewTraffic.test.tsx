@@ -54,6 +54,7 @@ describe("daily traffic breakdown", () => {
     expect(screen.queryByRole("table", { name: "演示账号 使用的节点" })).toBeNull();
     expect(screen.getByText(/图表按用户账本统计/)).toBeTruthy();
     expect(within(within(nodeTable).getByRole("row", { name: /当日合计/ })).getByText("136 B")).toBeTruthy();
+    expect(within(nodeTable).getByTitle("占当日流量 100%")).toBeTruthy();
     fireEvent.click(within(nodeTable).getByRole("button", { name: "查看 东京节点 使用此节点的用户" }));
     const userDetails = await screen.findByRole("table", { name: "东京节点 使用此节点的用户" });
     expect(within(userDetails).getByText("演示账号")).toBeTruthy();
@@ -61,6 +62,37 @@ describe("daily traffic breakdown", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "收起明细" }));
     expect(screen.queryByRole("region", { name: /流量明细/ })).toBeNull();
+  });
+
+  it("uses the whole day's bytes for shares across pages and keeps tiny amounts visible", async () => {
+    const total = amounts(10_000, 30_000);
+    const result = { ...byUser, chart: total, dimension_total: total, page_size: 1, total: 2 };
+    const last = { ...user, id: "usr_two", name: "小流量账号", ...amounts(1, 2), imported: amounts(0, 0) };
+    const get = vi.spyOn(api, "get")
+      .mockResolvedValueOnce({ ...result, has_more: true, items: [{ ...user, ...amounts(9_999, 29_998) }] })
+      .mockResolvedValueOnce({ ...result, page: 2, items: [last] });
+    render(<OverviewTraffic data={overview} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看明细" }));
+    await screen.findByTitle("占当日流量 >99.9%");
+    expect(screen.getByText("合计流量").nextElementSibling?.getAttribute("title")).toBe("40,000 B");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    const row = await screen.findByRole("row", { name: /小流量账号/ });
+    expect(get.mock.calls.at(-1)?.[0]).toContain("&page=2&");
+    expect(within(row).getByTitle("占当日流量 <0.1%")).toBeTruthy();
+    expect(within(row).getByTitle("3 B")).toBeTruthy();
+    expect(within(screen.getByRole("row", { name: /当日合计/ })).getByTitle("40,000 B")).toBeTruthy();
+  });
+
+  it("omits the percentage when the ledger contains a zero-byte sample", async () => {
+    const zero = amounts(0, 0);
+    vi.spyOn(api, "get").mockResolvedValue({
+      ...byUser, chart: zero, dimension_total: zero, imported: zero, items: [{ ...user, ...zero, imported: zero }],
+    });
+    render(<OverviewTraffic data={overview} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看明细" }));
+    const row = await screen.findByRole("row", { name: /演示账号/ });
+    expect(within(row).getAllByTitle("0 B")).toHaveLength(3);
+    expect(within(row).queryByTitle(/占当日流量/)).toBeNull();
   });
 
   it("keeps late results off a different date and supports retrying the requested date", async () => {

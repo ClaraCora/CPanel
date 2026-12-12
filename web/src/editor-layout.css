@@ -40,6 +40,10 @@
   display: grid; grid-template-columns: minmax(0,1fr) minmax(220px,28%); gap: 0 26px; align-items: start;
 }
 .admin-console .settings-review .settings-layout { grid-template-columns: minmax(0,1fr); gap: 12px; }
+.admin-console .settings-review .account-settings { gap: 14px; }
+@media (min-width: 901px) {
+  .admin-console .settings-review .settings-content:not([hidden]) { row-gap: 14px; }
+}
 .admin-console .editor-review .editor-section-nav,
 .admin-console .settings-review .settings-nav {
   grid-column: 1 / -1; position: static; display: flex; flex-flow: row wrap;
@@ -52,7 +56,7 @@
   border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
 }
 .admin-console .editor-review .editor-section-nav button[aria-current],
-.admin-console .settings-review .settings-nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+.admin-console .settings-review .settings-nav button.active { color: var(--accent); }
 .admin-console .settings-section-picker { display: none; }
 .admin-console .settings-review .settings-context { padding: 0; flex-basis: 100%; }
 .admin-console .editor-review .editor-form { width: 100%; max-width: none; min-width: 0; margin: 0; }
@@ -61,7 +65,7 @@
 .admin-console .settings-review .settings-content { padding: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; box-shadow: none; }
 .admin-console .editor-review .form-section__heading,
 .admin-console .settings-review .settings-content > header {
-  grid-column: 1; padding: 7px 0 12px; margin: 0;
+  grid-column: 1; padding: 7px 0 14px; margin: 0;
   border-bottom: 1px solid var(--border); background: transparent;
 }
 .admin-console .editor-review .form-section__heading h2,

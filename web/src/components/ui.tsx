@@ -333,6 +333,10 @@ let preciseDate: Intl.DateTimeFormat | undefined;
 let fullDate: Intl.DateTimeFormat | undefined;
 let businessDate: Intl.DateTimeFormat | undefined;
 
+export function formatExactBytes(value: number | null | undefined) {
+  return value == null || !Number.isFinite(value) ? undefined : `${value.toLocaleString("zh-CN")} B`;
+}
+
 export function formatBytes(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value)) return "—";
   if (value <= 0) return "0 B";
